@@ -114,7 +114,7 @@ def ingest_transcript(path: Path) -> list[dict]:
 
 
 def main() -> int:
-    sample, work = ROOT / "sample", ROOT / "work"
+    sample, work = ROOT.parent.parent / "sample", ROOT / "work"
     work.mkdir(exist_ok=True)
     blocks = []
     for p in sorted(sample.glob("*.docx")):

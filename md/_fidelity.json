@@ -1,0 +1,54 @@
+[
+  {
+    "file": "flow-deck.pptx",
+    "kind": "pptx",
+    "fragments": 66,
+    "matched": 66,
+    "missing": 0,
+    "coverage_pct": 100.0,
+    "order_reversals": null,
+    "converter_lines": 98,
+    "residue_chars": 0,
+    "residue_sample": "",
+    "missing_samples": []
+  },
+  {
+    "file": "loan-ledger.xlsx",
+    "kind": "xlsx",
+    "fragments": 28,
+    "matched": 28,
+    "missing": 0,
+    "coverage_pct": 100.0,
+    "order_reversals": 0,
+    "converter_lines": 6,
+    "residue_chars": 0,
+    "residue_sample": "",
+    "missing_samples": []
+  },
+  {
+    "file": "requirements.docx",
+    "kind": "docx",
+    "fragments": 193,
+    "matched": 193,
+    "missing": 0,
+    "coverage_pct": 100.0,
+    "order_reversals": 0,
+    "converter_lines": 3,
+    "residue_chars": 0,
+    "residue_sample": "",
+    "missing_samples": []
+  },
+  {
+    "file": "requirements.xlsx",
+    "kind": "xlsx",
+    "fragments": 335,
+    "matched": 335,
+    "missing": 0,
+    "coverage_pct": 100.0,
+    "order_reversals": 0,
+    "converter_lines": 10,
+    "residue_chars": 0,
+    "residue_sample": "",
+    "missing_samples": []
+  }
+]
