@@ -7,10 +7,13 @@
   この2形式以外の可視テキストは「原文そのまま」でなければならない。
   verify_fidelity.py はこの規約で原文と変換器文言を分離する。
 - 表セル内の改行は <br>、パイプは \\| に置換する（原文との差はこの2つの記法のみ）。
+- 変換器行・構造見出しは必ず1行。中に入る原文由来の文字列（図形ラベル・代替テキスト・レーン名等）の
+  改行は <br> にする。改行のまま出すと2行目以降が無印の本文として漏れるため。
 """
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 
 CONVERTER_VERSION = "1.0"
@@ -20,12 +23,21 @@ def src(file: str, locator: str) -> str:
     return f"<!-- src: {file} | {locator} -->"
 
 
+# CommonMark の行区切り(\r\n, \r, \n)に加え、PowerPoint の垂直タブ等、行を割りうる文字
+_LINE_BREAKS = re.compile(r"\r\n|[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]")
+
+
+def one_line(text: str) -> str:
+    """変換器行・構造見出し用。改行を <br> にして必ず1行にする。"""
+    return _LINE_BREAKS.sub("<br>", text)
+
+
 def note(text: str) -> str:
-    return f"> 【変換器】{text}"
+    return f"> 【変換器】{one_line(text)}"
 
 
 def struct_heading(text: str, level: int = 2) -> str:
-    return f"{'#' * level} 〔{text}〕"
+    return f"{'#' * level} 〔{one_line(text)}〕"
 
 
 def cell_text(text: str) -> str:

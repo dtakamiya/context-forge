@@ -40,6 +40,12 @@ def _own_text(p) -> str:
     return "".join(out)
 
 
+def _paras(el):
+    """el 配下の段落。mc:Fallback 内（Choice と同内容の互換用コピー）は除く。"""
+    fb = f"{{{MC}}}Fallback"
+    return [p for p in el.iter(_q("p")) if not any(a.tag == fb for a in p.iterancestors())]
+
+
 def _textboxes(p):
     return [tb for tb in p.iter(_q("txbxContent"))
             if not any(a.tag == f"{{{MC}}}Fallback" for a in tb.iterancestors())
@@ -87,7 +93,7 @@ def _table_rows(tbl) -> tuple[list[list[str]], list[str]]:
                 span = int(gs.get(_q("val"))) if gs is not None else 1
                 v = tcpr.find(_q("vMerge"))
                 vm = None if v is None else (v.get(_q("val")) or "continue")
-            paras = [_own_text(p) for p in tc.iter(_q("p"))]
+            paras = [_own_text(p) for p in _paras(tc)]
             row.append(cell_text("\n".join(t for t in paras if t != "") if any(paras) else ""))
             if span > 1:
                 merges.append(f"行{ri}列{ci}: 横{span}セル結合")
@@ -135,7 +141,7 @@ def convert(path: Path) -> str:
             for k, tb in enumerate(boxes, 1):
                 out.append(src(path.name, f"段落{n_p}内のテキストボックス{k}"))
                 out.append(note("テキストボックス内の文字（本文の流れとは別の図形）"))
-                for q in tb.iter(_q("p")):
+                for q in _paras(tb):
                     t = _own_text(q).strip()
                     if t:
                         out.append(f"> {t}")
@@ -159,7 +165,7 @@ def _extras(z: zipfile.ZipFile, fname: str) -> list[str]:
     for name in parts:
         root = etree.fromstring(z.read(name))
         texts = []
-        for p in root.iter(_q("p")):
+        for p in _paras(root):
             t = _own_text(p).strip()
             if t:
                 texts.append(t)
