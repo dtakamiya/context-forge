@@ -63,12 +63,14 @@ class BookXml:
         tgt = {r.get("Id"): r.get("Target") for r in rels}
         self.titles: List[str] = []
         self.sheets: Dict[str, etree._Element] = {}
+        self.sheet_parts: Dict[str, str] = {}
         for sh in wb.iter(q("sheet")):
             t = tgt.get(sh.get(f"{{{R}}}id"), "")
             part = t.lstrip("/") if t.startswith("/") else posixpath.normpath(posixpath.join("xl", t))
             self.titles.append(sh.get("name"))
             if part in z.namelist():
                 self.sheets[sh.get("name")] = etree.fromstring(z.read(part))
+                self.sheet_parts[sh.get("name")] = part
         self.defined_names = [{
             "name": d.get("name"), "text": d.text or "",
             "local": int(d.get("localSheetId")) if d.get("localSheetId") is not None else None,

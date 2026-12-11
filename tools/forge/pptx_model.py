@@ -54,6 +54,8 @@ class Shape:
     rotated_in_group: bool = False  # 回転/反転したグループの中（子の座標は未補正。近似）
     # 画像（p:pic）。1配置が複数のメディアを指すことがある（下記 _pic_refs）
     media_refs: list = field(default_factory=list)  # [(参照の種類, パーツ名 | "external:URL" | "unresolved:rId")]
+    graphic: tuple = None        # グラフ/SmartArt 参照 (embedded.graphic_items の1件)
+    ole: dict = None             # OLE の事実 {progId, part, name, extra}
 
     def vis_box(self):
         """描画上の外接矩形（回転を反映した軸平行の箱）。box が無ければ None。"""
@@ -76,6 +78,7 @@ class Slide:
     shapes: list
     notes: list
     size: tuple
+    rels: dict = field(default_factory=dict)
 
 
 def _rotate(x, y, cx, cy, deg):
@@ -178,6 +181,47 @@ class _Walker:
                 self._add(el, tag, tf, path)
             elif tag == "grpSp":
                 self._group(el, tf, path)
+            elif tag == "AlternateContent":
+                self._alternate(el, tf, path)
+            elif tag == "oleObj":
+                self._ole(el, None, tf, path)
+
+    def _alternate(self, el, tf, path):
+        """mc:AlternateContent は Choice を正とする（Fallback は同内容の互換用コピー）。
+
+        実物の OLE（think-cell 等）はここに入っていて、Choice 側の p:oleObj には
+        図形id・位置が無く、Fallback のプレビュー画像だけが持つ。
+        """
+        from .embedded import MC
+        choice = el.find(f"{{{MC}}}Choice")
+        fallback = el.find(f"{{{MC}}}Fallback")
+        host = choice if choice is not None else fallback
+        if host is None:
+            return
+        for ch in host:
+            if etree.QName(ch).localname == "oleObj":
+                self._ole(ch, fallback, tf, path)
+            else:
+                self.walk(host, tf, path)
+                return
+
+    def _ole(self, el, fallback, tf, path):
+        pic = fallback.find(f".//{p('pic')}") if fallback is not None else el.find(p("pic"))
+        nv = pic.find(f".//{p('cNvPr')}") if pic is not None else None
+        box, fh, fv = _read_xfrm(pic.find(f"{p('spPr')}/{a('xfrm')}") if pic is not None else None)
+        if box is not None:
+            box = (int(round(tf[0] + box[0] * tf[2])), int(round(tf[1] + box[1] * tf[3])),
+                   int(round(box[2] * tf[2])), int(round(box[3] * tf[3])))
+        rid = el.get(r("id"))
+        s = Shape(int(nv.get("id")) if nv is not None else 0, el.get("name", ""), "ole",
+                  self.z, list(path), box, hidden=nv is not None and nv.get("hidden") == "1")
+        self.z += 1
+        s.ole = {"progId": el.get("progId", ""),
+                 "part": self.rels.get(rid, ("", f"unresolved:{rid}"))[1],
+                 "extra": "; ".join([f"name={el.get('name')!r}"]
+                                    + [f"{k}={el.get(k)}" for k in ("showAsIcon", "imgW", "imgH") if el.get(k)]
+                                    + (["図形id・位置・非表示は Fallback のプレビュー画像のもの"] if nv is not None else []))}
+        self.shapes.append(s)
 
     def _group(self, el, tf, path):
         nv = el.find(f"{p('nvGrpSpPr')}/{p('cNvPr')}")
@@ -244,6 +288,18 @@ class _Walker:
             s.table, s.table_merges = _table(el)
             if s.table is None:
                 s.kind = "other-frame"
+                from . import embedded
+                items = embedded.graphic_items(el, self.rels)
+                s.graphic = items[0] if items else None
+                ole = next((e for e in el.iter(p("oleObj"))
+                            if not any(x.tag == f"{{{embedded.MC}}}Fallback" for x in e.iterancestors())), None)
+                if ole is not None:   # 実物の OLE は graphicFrame > mc:AlternateContent > p:oleObj
+                    s.kind = "ole"
+                    rid = ole.get(r("id"))
+                    s.ole = {"progId": ole.get("progId", ""),
+                             "part": self.rels.get(rid, ("", f"unresolved:{rid}"))[1],
+                             "extra": "; ".join([f"name={ole.get('name')!r}"] + [f"{k}={ole.get(k)}"
+                                                for k in ("showAsIcon", "imgW", "imgH") if ole.get(k)])}
         if tag == "cxnSp":
             self._connector(el, s, sppr, box, fh, fv)
         self.shapes.append(s)
@@ -376,7 +432,7 @@ def load(path) -> list:
         notes = next((t for k, t in rels.values() if k == "notesSlide"), None)
         w = _Walker(_layout_boxes(z, layout), rels)
         w.walk(root.find(f"{p('cSld')}/{p('spTree')}"), (0, 0, 1, 1), [])
-        slides.append(Slide(i, sp_path, root.get("show") == "0", w.shapes, _notes(z, notes), size))
+        slides.append(Slide(i, sp_path, root.get("show") == "0", w.shapes, _notes(z, notes), size, rels))
     return slides
 
 

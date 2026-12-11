@@ -22,11 +22,20 @@
     },
     "charts": {
       "count": 0,
-      "method": "graphicData uri=chart の数"
+      "method": "未出力のグラフ参照（参照先パーツが無い分）。output はグラフパーツ数で、タイトル等の段落・参照式・キャッシュ値を出力済み。chartex は cx: の件数。軸目盛り・データラベルの描画文字列と色・配置は未出力（数えていない）",
+      "output": 0,
+      "references": 0,
+      "chartex": 0
+    },
+    "chart_embedded_workbooks": {
+      "count": 0,
+      "method": "グラフの externalData（埋め込みブック）の数。中身は未転記（グラフXMLのキャッシュは出力。キャッシュと食い違う可能性は判定しない）"
     },
     "smartart": {
       "count": 0,
-      "method": "graphicData uri=diagram の数（検証器は SmartArt の文字を欠落として数える）"
+      "method": "未出力の SmartArt 参照（データパーツが無い分）。output はデータパーツ数で、図形テキストと接続 id 関係を出力済み。描画パーツは同じ文字のコピーのため本文未出力、レイアウトの意味は解釈していない",
+      "output": 0,
+      "references": 0
     },
     "ole_objects": {
       "count": 0,
@@ -35,6 +44,10 @@
     "video_audio": {
       "count": 0,
       "method": "a:videoFile と a:audioFile の数"
+    },
+    "master_layout_ole_objects": {
+      "count": 0,
+      "method": "スライドマスタ/レイアウト上の p:oleObj（mc:Fallback 除く）。スライド上の OLE とは別で、MDには出ない"
     },
     "master_layout_text_shapes": {
       "count": 0,
@@ -119,11 +132,29 @@
     },
     "charts": {
       "count": 0,
-      "method": "描画パーツ上の graphicData uri=chart の数"
+      "method": "未出力のグラフ参照（参照先パーツが無い分）。output はグラフパーツ数で、タイトル等の段落・参照式・キャッシュ値を出力済み。chartex は cx: の件数。軸目盛り・データラベルの描画文字列と色・配置は未出力（数えていない）",
+      "output": 0,
+      "references": 0,
+      "chartex": 0
+    },
+    "chart_embedded_workbooks": {
+      "count": 0,
+      "method": "グラフの externalData（埋め込みブック）の数。中身は未転記（グラフXMLのキャッシュは出力。キャッシュと食い違う可能性は判定しない）"
+    },
+    "smartart": {
+      "count": 0,
+      "method": "未出力の SmartArt 参照（データパーツが無い分）。output はデータパーツ数で、図形テキストと接続 id 関係を出力済み。描画パーツは同じ文字のコピーのため本文未出力、レイアウトの意味は解釈していない",
+      "output": 0,
+      "references": 0
     },
     "drawing_text_shapes": {
       "count": 0,
-      "method": "描画パーツ上の文字入り図形 xdr:sp の数（図形内の文字は出力されない）"
+      "method": "未出力の描画図形文字。output は文字入り図形 xdr:sp / xdr:cxnSp の数で、文字とアンカーを出力済み（文字なし図形・コネクタは数だけ）",
+      "output": 0
+    },
+    "ole_objects": {
+      "count": 0,
+      "method": "シートの oleObject の数（progId・パーツはMDに記録、中身は未転記）"
     },
     "hyperlinks": {
       "count": 0,
@@ -152,9 +183,10 @@
     },
     "data_validations": {
       "count": 0,
-      "method": "未出力のデータ検証＝拡張（x14:dataValidation。シート跨ぎリスト等）。標準の dataValidation は式・メッセージ含め出力済み（output / list_type）",
+      "method": "未出力のデータ検証。標準（output / list_type）と拡張 x14（x14_output。シート跨ぎリスト等）の両方を式・メッセージ含め出力済み",
       "output": 3,
-      "list_type": 2
+      "list_type": 2,
+      "x14_output": 0
     },
     "conditional_formats": {
       "count": 0,
@@ -180,11 +212,20 @@
     },
     "charts": {
       "count": 0,
-      "method": "graphicData uri=chart の数（グラフ内の文字・数値は出力されない）"
+      "method": "未出力のグラフ参照（参照先パーツが無い分）。output はグラフパーツ数で、タイトル等の段落・参照式・キャッシュ値を出力済み。chartex は cx: の件数。軸目盛り・データラベルの描画文字列と色・配置は未出力（数えていない）",
+      "output": 0,
+      "references": 0,
+      "chartex": 0
+    },
+    "chart_embedded_workbooks": {
+      "count": 0,
+      "method": "グラフの externalData（埋め込みブック）の数。中身は未転記（グラフXMLのキャッシュは出力。キャッシュと食い違う可能性は判定しない）"
     },
     "smartart": {
       "count": 0,
-      "method": "graphicData uri=diagram の数（SmartArt 内の文字は出力されない）"
+      "method": "未出力の SmartArt 参照（データパーツが無い分）。output はデータパーツ数で、図形テキストと接続 id 関係を出力済み。描画パーツは同じ文字のコピーのため本文未出力、レイアウトの意味は解釈していない",
+      "output": 0,
+      "references": 0
     },
     "ole_objects": {
       "count": 0,
@@ -227,11 +268,20 @@
     },
     "charts": {
       "count": 0,
-      "method": "graphicData uri=chart の数（グラフ内の文字・数値は出力されない）"
+      "method": "未出力のグラフ参照（参照先パーツが無い分）。output はグラフパーツ数で、タイトル等の段落・参照式・キャッシュ値を出力済み。chartex は cx: の件数。軸目盛り・データラベルの描画文字列と色・配置は未出力（数えていない）",
+      "output": 0,
+      "references": 0,
+      "chartex": 0
+    },
+    "chart_embedded_workbooks": {
+      "count": 0,
+      "method": "グラフの externalData（埋め込みブック）の数。中身は未転記（グラフXMLのキャッシュは出力。キャッシュと食い違う可能性は判定しない）"
     },
     "smartart": {
       "count": 0,
-      "method": "graphicData uri=diagram の数（SmartArt 内の文字は出力されない）"
+      "method": "未出力の SmartArt 参照（データパーツが無い分）。output はデータパーツ数で、図形テキストと接続 id 関係を出力済み。描画パーツは同じ文字のコピーのため本文未出力、レイアウトの意味は解釈していない",
+      "output": 0,
+      "references": 0
     },
     "ole_objects": {
       "count": 0,
@@ -268,11 +318,29 @@
     },
     "charts": {
       "count": 0,
-      "method": "描画パーツ上の graphicData uri=chart の数"
+      "method": "未出力のグラフ参照（参照先パーツが無い分）。output はグラフパーツ数で、タイトル等の段落・参照式・キャッシュ値を出力済み。chartex は cx: の件数。軸目盛り・データラベルの描画文字列と色・配置は未出力（数えていない）",
+      "output": 0,
+      "references": 0,
+      "chartex": 0
+    },
+    "chart_embedded_workbooks": {
+      "count": 0,
+      "method": "グラフの externalData（埋め込みブック）の数。中身は未転記（グラフXMLのキャッシュは出力。キャッシュと食い違う可能性は判定しない）"
+    },
+    "smartart": {
+      "count": 0,
+      "method": "未出力の SmartArt 参照（データパーツが無い分）。output はデータパーツ数で、図形テキストと接続 id 関係を出力済み。描画パーツは同じ文字のコピーのため本文未出力、レイアウトの意味は解釈していない",
+      "output": 0,
+      "references": 0
     },
     "drawing_text_shapes": {
       "count": 0,
-      "method": "描画パーツ上の文字入り図形 xdr:sp の数（図形内の文字は出力されない）"
+      "method": "未出力の描画図形文字。output は文字入り図形 xdr:sp / xdr:cxnSp の数で、文字とアンカーを出力済み（文字なし図形・コネクタは数だけ）",
+      "output": 0
+    },
+    "ole_objects": {
+      "count": 0,
+      "method": "シートの oleObject の数（progId・パーツはMDに記録、中身は未転記）"
     },
     "hyperlinks": {
       "count": 0,
@@ -301,9 +369,10 @@
     },
     "data_validations": {
       "count": 0,
-      "method": "未出力のデータ検証＝拡張（x14:dataValidation。シート跨ぎリスト等）。標準の dataValidation は式・メッセージ含め出力済み（output / list_type）",
+      "method": "未出力のデータ検証。標準（output / list_type）と拡張 x14（x14_output。シート跨ぎリスト等）の両方を式・メッセージ含め出力済み",
       "output": 0,
-      "list_type": 0
+      "list_type": 0,
+      "x14_output": 0
     },
     "conditional_formats": {
       "count": 0,

@@ -871,6 +871,167 @@ def test_endpoint_on_boundary_is_distance_zero():
     assert g._dist((3 * EMU_IN, 1 * EMU_IN), edge.box) == (0.0, True)
 
 
+# ---------------------------------------------------------------- グラフ・SmartArt・OLE（手組みXML）
+def _rezip(src, dest, extra=None, replace=None):
+    import zipfile
+    with zipfile.ZipFile(src) as z, zipfile.ZipFile(dest, "w") as o:
+        for n in z.namelist():
+            o.writestr(n, (replace or {}).get(n, z.read(n)))
+        for n, d in (extra or {}).items():
+            o.writestr(n, d)
+    return dest
+
+
+_CHART = """<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"
+ xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart>
+ <c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>架空の貸出件数</a:t></a:r></a:p></c:rich></c:tx></c:title>
+ <c:plotArea><c:barChart><c:ser><c:tx><c:v>架空系列</c:v></c:tx>
+ <c:cat><c:strRef><c:f>台帳!$A$2:$A$3</c:f><c:strCache><c:ptCount val="2"/>
+ <c:pt idx="0"><c:v>4月</c:v></c:pt><c:pt idx="2"><c:v>6月</c:v></c:pt></c:strCache></c:strRef></c:cat>
+ <c:val><c:numRef><c:f>台帳!$B$2:$B$3</c:f><c:numCache><c:formatCode>0.0</c:formatCode>
+ <c:pt idx="0"><c:v>8.200000000000001</c:v></c:pt></c:numCache></c:numRef></c:val>
+ </c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"""
+_CHARTEX = """<cx:chartSpace xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex"
+ xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+ <cx:chartData><cx:data id="0"><cx:numDim type="val"><cx:f>台帳!$B$2:$B$3</cx:f>
+ <cx:lvl ptCount="2" formatCode="General"><cx:pt idx="0">-7</cx:pt><cx:pt idx="1">47</cx:pt></cx:lvl>
+ </cx:numDim></cx:data></cx:chartData><cx:chart><cx:title><cx:tx><cx:rich><a:bodyPr/><a:lstStyle/>
+ <a:p><a:r><a:t>架空の箱ひげ</a:t></a:r></a:p></cx:rich></cx:tx></cx:title>
+ <cx:plotArea><cx:plotAreaRegion><cx:series layoutId="boxWhisker"/></cx:plotAreaRegion></cx:plotArea>
+ </cx:chart></cx:chartSpace>"""
+_DIAGRAM = """<dgm:dataModel xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram"
+ xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><dgm:ptLst>
+ <dgm:pt modelId="m1"><dgm:t><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>申請</a:t></a:r></a:p></dgm:t></dgm:pt>
+ <dgm:pt modelId="m2" type="asst"><dgm:t><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>承認</a:t></a:r></a:p></dgm:t></dgm:pt>
+ <dgm:pt modelId="m3"/></dgm:ptLst>
+ <dgm:cxnLst><dgm:cxn modelId="c1" srcId="m1" destId="m2"/></dgm:cxnLst></dgm:dataModel>"""
+
+
+def test_embedded_chart_chartex_smartart_and_verify():
+    """参照から辿れないパーツも落とさず、キャッシュは文字列のまま。検証器も同じ範囲を見る。"""
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        src = _rezip(SAMPLE / "numbering.docx", d / "emb.docx",
+                     {"word/charts/chart1.xml": _CHART, "word/charts/chart2.xml": _CHARTEX,
+                      "word/diagrams/data1.xml": _DIAGRAM})
+        md = docx_md.convert(src)
+        assert "架空の貸出件数" in md and "> 台帳!$A$2:$A$3" in md and "> 4月 | 6月" in md
+        assert "idx=0,2" in md and "8.200000000000001" in md and "formatCode=0.0" in md
+        assert "ChartEx" in md and "架空の箱ひげ" in md and "> -7 | 47" in md
+        assert "SmartArt図形 modelId=m2 type=asst" in md and "m1->m2" in md
+        assert "参照から辿れなかったグラフ・SmartArt" in md
+        (d / "emb.docx.md").write_text(md, encoding="utf-8")
+        r = vf.check_one(src, d / "emb.docx.md")
+        assert r["missing"] == 0 and r["residue_chars"] == 0, r
+        (d / "emb.docx.md").write_text(md.replace("架空の箱ひげ", ""), encoding="utf-8")
+        assert vf.check_one(src, d / "emb.docx.md")["missing"] == 1   # ChartEx が死角でない
+        from forge import loss
+        rep = loss.report(src, docx_md.convert_with_stats(src)[1])
+        assert rep["charts"]["output"] == 2 and rep["charts"]["chartex"] == 1
+        assert rep["smartart"]["output"] == 1 and rep["charts"]["count"] == 0
+
+
+def test_pptx_ole_in_graphic_frame_alternate_content():
+    """実物の think-cell 型: graphicFrame > mc:AlternateContent > p:oleObj（Fallback は数えない）。"""
+    import zipfile
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        with zipfile.ZipFile(SAMPLE / "flow-deck.pptx") as z:
+            slide = z.read("ppt/slides/slide1.xml").decode()
+            rels = z.read("ppt/slides/_rels/slide1.xml.rels").decode()
+        frame = ('<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="900" name="ole" hidden="1"/>'
+                 '<p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>'
+                 '<p:xfrm><a:off x="0" y="0"/><a:ext cx="9144" cy="9144"/></p:xfrm>'
+                 '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/presentationml/2006/ole">'
+                 '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">'
+                 '<mc:Choice Requires="v"><p:oleObj name="架空OLE" r:id="rId900" progId="Fake.App.1">'
+                 '<p:embed/></p:oleObj></mc:Choice><mc:Fallback>'
+                 '<p:oleObj name="架空OLE" r:id="rId900" progId="Fake.App.1"><p:embed/></p:oleObj>'
+                 '</mc:Fallback></mc:AlternateContent></a:graphicData></a:graphic></p:graphicFrame>')
+        slide = slide.replace("</p:spTree>", frame + "</p:spTree>")
+        rels = rels.replace("</Relationships>",
+                            '<Relationship Id="rId900" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject" Target="../embeddings/oleObject1.bin"/></Relationships>')
+        src = _rezip(SAMPLE / "flow-deck.pptx", d / "ole.pptx",
+                     {"ppt/embeddings/oleObject1.bin": b"fake-ole"},
+                     {"ppt/slides/slide1.xml": slide, "ppt/slides/_rels/slide1.xml.rels": rels})
+        md, stats = pptx_md.convert_with_stats(src)
+        assert md.count("progId=Fake.App.1") == 1 and "8バイト" in md and "中身は未転記" in md
+        from forge import loss
+        assert loss.report(src, stats)["ole_objects"]["count"] == 1
+
+
+def test_verify_boundary_consumption_and_formula_coord_trap():
+    # 『台帳\nシステム』が『基本台帳\nシステム』の末尾を食わない（実物で誤判定）
+    missing, _, residue = vf.match(["基本台帳", "台帳\nシステム"], "住民\n基本台帳\nシステム\n被災者\n台帳\nシステム", False)
+    assert missing == [] and residue == "住民システム被災者"
+    raw = '- 行19: H19= {数式 =IF(AM20=13,1,2)}\n- 行20: AM20=0 {書式=;;;}'
+    assert vf._num_present(raw, "AM20", "0") and not vf._num_present(raw, "AM20", "13")
+
+
+def test_xlsx_raw_number_string_and_date_like_string():
+    """数値は XML の v 文字列のまま（float で桁を変えない）。日付らしい文字列セルを消さない。"""
+    import zipfile
+    from openpyxl import Workbook
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        wb = Workbook()
+        wb.active["A1"], wb.active["B1"] = "ex) 1999-01-08", 1
+        wb.save(d / "x.xlsx")
+        with zipfile.ZipFile(d / "x.xlsx") as z:
+            name = [n for n in z.namelist() if n.startswith("xl/worksheets/sheet")][0]
+            xml = z.read(name).decode().replace("<v>1</v>", "<v>9.2233720368547697E+18</v>")
+        src = _rezip(d / "x.xlsx", d / "y.xlsx", replace={name: xml})
+        md = xlsx_md.convert(src)
+        assert "B1=9.2233720368547697E+18" in md
+        (d / "y.xlsx.md").write_text(md, encoding="utf-8")
+        r = vf.check_one(src, d / "y.xlsx.md")
+        assert r["missing"] == 0 and r["residue_chars"] == 0, r
+
+
+def test_xlsx_drawing_text_x14_validation_and_ole():
+    import zipfile
+    from openpyxl import Workbook
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        wb = Workbook()
+        wb.active["A1"] = "架空"
+        wb.save(d / "x.xlsx")
+        with zipfile.ZipFile(d / "x.xlsx") as z:
+            names = z.namelist()
+            sheet = [n for n in names if n.startswith("xl/worksheets/sheet")][0]
+            xml = z.read(sheet).decode()
+        xml = xml.replace("<worksheet", '<worksheet xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"', 1)
+        xml = xml.replace("</worksheet>",
+                          '<drawing r:id="rId1"/><oleObjects><oleObject progId="Fake.Sheet" shapeId="1025" r:id="rId2"/></oleObjects>'
+                          '<extLst><ext uri="{x}"><x14:dataValidations count="1"><x14:dataValidation type="list">'
+                          '<x14:formula1><xm:f>コード!$A$2:$A$9</xm:f></x14:formula1><xm:sqref>B2</xm:sqref>'
+                          '</x14:dataValidation></x14:dataValidations></ext></extLst></worksheet>')
+        drawing = ('<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"'
+                   ' xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><xdr:twoCellAnchor>'
+                   '<xdr:from><xdr:col>2</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>'
+                   '<xdr:to><xdr:col>5</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>3</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>'
+                   '<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="7" name="注記"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr/>'
+                   '<xdr:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>こちらに入力</a:t></a:r></a:p></xdr:txBody>'
+                   '</xdr:sp><xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>')
+        rels = ('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/>'
+                '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject" Target="../embeddings/oleObject1.bin"/></Relationships>')
+        src = _rezip(d / "x.xlsx", d / "y.xlsx",
+                     {"xl/drawings/drawing1.xml": drawing, "xl/embeddings/oleObject1.bin": b"ole",
+                      sheet.replace("worksheets/", "worksheets/_rels/") + ".rels": rels},
+                     {sheet: xml})
+        md = xlsx_md.convert(src)
+        assert "> こちらに入力" in md and "アンカー=C2:F4" in md
+        assert "> コード!$A$2:$A$9" in md and "progId=Fake.Sheet" in md
+        (d / "y.xlsx.md").write_text(md, encoding="utf-8")
+        r = vf.check_one(src, d / "y.xlsx.md")
+        assert r["missing"] == 0 and r["residue_chars"] == 0, r
+        from forge import loss
+        rep = loss.report(src)
+        assert rep["ole_objects"]["count"] == 1 and rep["data_validations"]["x14_output"] == 1
+        assert rep["drawing_text_shapes"]["output"] == 1
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:

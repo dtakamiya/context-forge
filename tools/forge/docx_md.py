@@ -22,6 +22,7 @@ from typing import Dict, List, Optional
 from lxml import etree
 
 from . import docx_numbering as numbering
+from . import embedded
 from .markup import cell_text, front_matter, md_table, note, one_line, src, struct_heading
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -330,6 +331,30 @@ class _Doc:
         self.n_p = self.n_t = 0
         self.last = "本文先頭"   # 直前に出したブロックの位置（空段落アンカーの説明用）
         self.emitted: set = set()  # 出力した本文段落（要素そのもの）
+        self.embedded_done: set = set()  # 出力したグラフ/SmartArt パーツ
+
+    def _embedded(self, el, part: str = "word/document.xml") -> List[str]:
+        """段落・表の中のグラフ/SmartArt/OLE をその直後に出す（embedded.py）。"""
+        host = embedded.rels(self.z, part)
+        out = []
+        for item in embedded.graphic_items(el, host):
+            if item[1] in self.embedded_done:
+                out.append(note(f"グラフ/SmartArt {item[1]} は出力済み（同じパーツへの再参照）"))
+                continue
+            self.embedded_done.add(item[1])
+            out.append(src(self.fname, item[1] or "参照先不明のグラフ/SmartArt"))
+            out += embedded.render_item(self.z, item, host)
+            out.append("")
+        for ole in el.iter("{urn:schemas-microsoft-com:office:office}OLEObject"):
+            if _in_fallback(ole):
+                continue
+            rid = ole.get(f"{{{embedded.R}}}id")
+            out.append(src(self.fname, f"{part} OLE"))
+            out += embedded.ole_lines(self.z, ole.get("ProgID", ""),
+                                      host.get(rid, ("", f"unresolved:{rid}"))[1],
+                                      "; ".join(f"{k}={ole.get(k)}" for k in ("Type", "DrawAspect", "ShapeID") if ole.get(k)))
+            out.append("")
+        return out
 
     def body(self, body) -> List[str]:
         index = _anchor_index(body, self.comments)
@@ -345,6 +370,7 @@ class _Doc:
                 self.last = where
             else:
                 continue
+            out += self._embedded(el)
             for p in _paras(el):
                 for cid in index.get(p, []):
                     if cid not in self.placed:
@@ -411,6 +437,7 @@ class _Doc:
                              headings=False):
                     i += 1
                     blocks += block.render(self.fname, f"{name} 段落{i}") + [""]
+                blocks += self._embedded(p, name)
             if blocks:
                 out.append(struct_heading(f"付随パーツ: {name}"))
                 out += blocks
@@ -435,6 +462,7 @@ def convert_with_stats(path: Path):
     out += doc.body(body)
     out += doc.extras()
     out += doc.unanchored()
+    out += embedded.orphan_lines(z, "word/", doc.embedded_done, path.name)
     return "\n".join(out).rstrip() + "\n", doc.stats
 
 

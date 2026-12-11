@@ -26,7 +26,9 @@ from openpyxl import load_workbook
 from openpyxl.utils import coordinate_to_tuple, get_column_letter
 from openpyxl.utils.datetime import to_excel
 
-from . import xlsx_xml
+from lxml import etree
+
+from . import embedded, xlsx_xml
 from .markup import cell_text, front_matter, md_table, note, src, struct_heading
 from .xlsx_xml import q
 
@@ -59,12 +61,14 @@ def _hidden_cols(ws) -> set[int]:
     return out
 
 
-def _cell_repr(c, merge_of: dict, hidden_cols: set, formula, fill: str) -> str:
+def _cell_repr(c, merge_of: dict, hidden_cols: set, formula, fill: str, raw: str = None) -> str:
     tags = []
     v = c.value
     text = "" if v is None else _fmt(v)
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and raw is not None:
+        text = raw   # XMLの v 文字列そのまま（float経由だと 9.2233720368547697E+18 の桁が変わる）
     if isinstance(v, (dt.datetime, dt.date)):
-        tags.append(f"日付 元値={to_excel(v)} 書式={c.number_format}")
+        tags.append(f"日付 元値={raw if raw is not None else to_excel(v)} 書式={c.number_format}")
     elif isinstance(v, (int, float)) and not isinstance(v, bool) and c.number_format != "General":
         tags.append(f"書式={c.number_format}（表示は書式適用後の値になる場合がある。上は保存値）")
     if formula:
@@ -181,10 +185,11 @@ def _quoted(label: str, text: str) -> list[str]:
 
 def _validation_lines(root) -> list[str]:
     dvs = list(root.iter(q("dataValidation")))
-    if not dvs:
+    x14 = list(root.iter(f"{{{xlsx_xml.X14}}}dataValidation"))
+    if not dvs and not x14:
         return []
     out = [struct_heading("データ検証", 3),
-           note(f"dataValidation {len(dvs)}件。属性はXMLのまま（showDropDown=1 はドロップダウンを"
+           note(f"dataValidation {len(dvs)}件＋拡張（x14、シート跨ぎリスト等）{len(x14)}件。属性はXMLのまま（showDropDown=1 はドロップダウンを"
                 "出さない意味等、変換器は解釈し直さない）。式は展開も評価もしない"
                 "（範囲・定義名を指す式の先の値は、そのセル・定義名の記述を見ること）。")]
     for i, dv in enumerate(dvs, 1):
@@ -199,6 +204,18 @@ def _validation_lines(root) -> list[str]:
             text = xlsx_xml.decode_ooxml(el.text if el is not None else dv.get(field))
             if text:
                 out += _quoted(f"データ検証{i} {label}", text)
+    for i, dv in enumerate(x14, 1):
+        sq = next((e.text for e in dv.iter() if e.tag.split("}")[1] == "sqref"), "")
+        attrs = [f"{k}={v}" for k, v in dv.attrib.items() if "{" not in k]
+        out.append(note(f"データ検証（x14）{i}: 対象={sq}; " + "; ".join(attrs)))
+        for field in ("formula1", "formula2"):
+            el = dv.find(f"{{{xlsx_xml.X14}}}{field}")
+            text = next((e.text for e in el.iter() if e.tag.split("}")[1] == "f"), None) if el is not None else None
+            if text:
+                out += _quoted(f"データ検証（x14）{i} 式 {field}", xlsx_xml.decode_ooxml(text))
+        for field, label in DV_FIELDS[2:]:
+            if dv.get(field):
+                out += _quoted(f"データ検証（x14）{i} {label}", xlsx_xml.decode_ooxml(dv.get(field)))
     return out
 
 
@@ -236,10 +253,87 @@ def _conditional_lines(book, root) -> list[str]:
     return out
 
 
-def _sheet(ws, wsf, fname: str, book, display: dict) -> list[str]:
+XDR = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
+
+
+def _anchor_text(anchor) -> str:
+    def cell(tag):
+        e = anchor.find(f"{{{XDR}}}{tag}")
+        if e is None:
+            return ""
+        col = e.find(f"{{{XDR}}}col")
+        row = e.find(f"{{{XDR}}}row")
+        return (f"{get_column_letter(int(col.text) + 1)}{int(row.text) + 1}"
+                if col is not None and row is not None else "")
+    a, b = cell("from"), cell("to")
+    return f"アンカー={a}:{b}" if b else (f"アンカー={a}" if a else anchor.tag.split("}")[1])
+
+
+def _drawing_lines(book, title: str, root, done: set) -> list[str]:
+    """描画上の図形文字・グラフ・SmartArt・画像と、シートの OLE（embedded.py）。
+
+    文字なし図形・コネクタは数だけ（実物の ER図の線は接続情報 stCxn/endCxn を
+    持たず、位置だけから関係は言えないため）。接続情報があれば id 関係を出す。
+    """
+    part = book.sheet_parts.get(title, "")
+    host = embedded.rels(book.zip, part) if part else {}
+    out, counts, conns = [], {}, []
+    for kind, dpart in host.values():
+        if kind != "drawing" or dpart not in book.zip.namelist():
+            continue
+        droot = etree.fromstring(book.zip.read(dpart))
+        drels = embedded.rels(book.zip, dpart)
+        for anchor in droot:
+            for el in anchor.iter():
+                name = el.tag.split("}")[1]
+                if el.tag not in (f"{{{XDR}}}sp", f"{{{XDR}}}cxnSp", f"{{{XDR}}}pic", f"{{{XDR}}}graphicFrame"):
+                    continue
+                counts[name] = counts.get(name, 0) + 1
+                nv = el.find(f".//{{{XDR}}}cNvPr")
+                who = (f"id={nv.get('id')} name={nv.get('name')!r}" if nv is not None else name)
+                if name == "graphicFrame":
+                    for item in embedded.graphic_items(el, drels):
+                        if item[1] in done:
+                            out.append(note(f"グラフ/SmartArt {item[1]} は出力済み（再参照）"))
+                        else:
+                            done.add(item[1])
+                            out.append(note(f"描画フレーム {who}; {_anchor_text(anchor)}"))
+                            out += embedded.render_item(book.zip, item, drels)
+                    continue
+                if name == "pic":
+                    blip = el.find(f".//{{{embedded.A}}}blip")
+                    rid = blip.get(f"{{{embedded.R}}}embed") if blip is not None else None
+                    out.append(note(f"描画上の画像 {who}; {_anchor_text(anchor)}; "
+                                    f"パーツ={drels.get(rid, ('', '不明'))[1]}。画像内の文字は未抽出"))
+                    continue
+                for tag in ("stCxn", "endCxn"):
+                    c = el.find(f".//{{{embedded.A}}}{tag}")
+                    if c is not None:
+                        conns.append(f"{who} {tag}->id={c.get('id')}")
+                texts = [embedded.para_text(p_) for p_ in el.iter(f"{{{embedded.A}}}p")]
+                for t in [t for t in texts if t.strip()]:
+                    out += _quoted(f"描画図形の文字 {who}; {_anchor_text(anchor)}", t)
+    oles = list(root.iter(q("oleObject"))) if root is not None else []
+    for ole in oles:
+        rid = ole.get(f"{{{embedded.R}}}id")
+        out += embedded.ole_lines(book.zip, ole.get("progId", ""),
+                                  host.get(rid, ("", f"unresolved:{rid}"))[1],
+                                  f"shapeId={ole.get('shapeId')}" if ole.get("shapeId") else "")
+    if not out and not counts:
+        return []
+    head = [struct_heading("描画・埋め込み", 3),
+            note("描画パーツ上の要素数=" + (", ".join(f"{k} {v}" for k, v in sorted(counts.items())) or "なし")
+                 + "。文字なし図形・コネクタの位置関係は解釈しない"
+                 + ("; 接続情報: " + "; ".join(conns) if conns else "; 接続情報(stCxn/endCxn)なし"))]
+    return head + out
+
+
+def _sheet(ws, wsf, fname: str, book, display: dict, done: set = None) -> list[str]:
     root = book.sheets.get(ws.title)
     fills = {c: display.get(t, t) for c, el in book.cells(root).items()
              if (t := book.solid_fill_token(el))} if root is not None else {}
+    raws = {c: el.find(q("v")).text for c, el in book.cells(root).items()
+            if el.find(q("v")) is not None} if root is not None else {}
     out = [struct_heading(f"シート: {ws.title}"), src(fname, f"シート「{ws.title}」")]
     meta = [f"状態={ws.sheet_state}", f"使用範囲={ws.dimensions}"]
     merged = sorted(str(r) for r in ws.merged_cells.ranges)
@@ -274,7 +368,7 @@ def _sheet(ws, wsf, fname: str, book, display: dict) -> list[str]:
         mark = " [非表示行]" if r in hrows else ""
         out.append(src(fname, f"シート「{ws.title}」行{r}"))
         out.append(f"- 行{r}{mark}: " + " | ".join(
-            _cell_repr(c, merge_of, hcols, _formula(wsf[c.coordinate]), fills.get(c.coordinate, ""))
+            _cell_repr(c, merge_of, hcols, _formula(wsf[c.coordinate]), fills.get(c.coordinate, ""), raws.get(c.coordinate))
             for c in cells))
         for c in cells:
             if c.comment:
@@ -291,7 +385,8 @@ def _sheet(ws, wsf, fname: str, book, display: dict) -> list[str]:
         out.append(note("シートXMLを特定できないため、塗り・データ検証・条件付き書式は未出力。"))
     else:
         for section in (_empty_fill_lines(book, root, merge_of, interior, commented, display),
-                        _validation_lines(root), _conditional_lines(book, root)):
+                        _validation_lines(root), _conditional_lines(book, root),
+                        _drawing_lines(book, ws.title, root, done if done is not None else set())):
             if section:
                 out += ["", src(fname, f"シート「{ws.title}」{section[0][5:-1]}")] + section
     out.append("")
@@ -320,6 +415,8 @@ def convert(path: Path) -> str:
             out.append(note(f"定義名 {d['name']} = {d['text']}（対象={where}"
                             + ("、非表示" if d["hidden"] else "") + "）"))
     out.append("")
+    done = set()
     for ws in wb.worksheets:
-        out += _sheet(ws, wbf[ws.title], path.name, book, display)
+        out += _sheet(ws, wbf[ws.title], path.name, book, display, done)
+    out += embedded.orphan_lines(book.zip, "xl/", done, path.name)
     return "\n".join(out).rstrip() + "\n"

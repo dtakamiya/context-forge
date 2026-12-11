@@ -13,10 +13,12 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import zipfile
 from pathlib import Path
 
 from dataclasses import dataclass, field
 
+from . import embedded
 from . import pptx_geom as g
 from . import pptx_media as media
 from . import pptx_model as m
@@ -212,7 +214,10 @@ def _shape_block(s, slide, fname, lane, ctx) -> list:
         facts.append("画像内の文字は正本に未抽出（SVGの<text>も件数だけ）")
         facts += [media.ref_text(role, md_) for role, md_ in ctx.media.get((slide.index, s.id), [])]
     elif s.kind == "other-frame":
-        facts.insert(0, "表以外のフレーム(グラフ/SmartArt等)。内容は未取得")
+        facts.insert(0, "表以外のフレーム（グラフ/SmartArt等）" if s.graphic else
+                     "表以外のフレーム（グラフ/SmartArt 参照を特定できない。内容は未取得）")
+    elif s.kind == "ole":
+        facts.insert(0, "OLE埋め込みオブジェクトの配置")
     elif s.kind == "table":
         facts.insert(0, "表")
     elif _has_text(s):
@@ -230,6 +235,14 @@ def _shape_block(s, slide, fname, lane, ctx) -> list:
             out.append(note("結合セル: " + "; ".join(s.table_merges)))
     else:
         out += [t for t in s.paragraphs if t.strip()]
+    if s.graphic:
+        if s.graphic[1] in ctx.embedded_done:
+            out.append(note(f"グラフ/SmartArt {s.graphic[1]} は出力済み（同じパーツへの再参照）"))
+        else:
+            ctx.embedded_done.add(s.graphic[1])
+            out += embedded.render_item(ctx.zip, s.graphic, slide.rels)
+    if s.ole:
+        out += embedded.ole_lines(ctx.zip, s.ole["progId"], s.ole["part"], s.ole["extra"])
     return out + [""]
 
 
@@ -266,6 +279,8 @@ class _Ctx:
     media: dict
     stats: PptxStats
     lane_frame_ids: frozenset = frozenset()
+    zip: object = None
+    embedded_done: set = field(default_factory=set)
 
 
 def convert(path: Path, image_dir: Path = None, media_dir: Path = None) -> str:
@@ -291,8 +306,10 @@ def convert_with_stats(path: Path, image_dir: Path = None, media_dir: Path = Non
                     "別環境で `python3 tools/forge_md.py --images` を実行すれば生成できる")))
     out.append("")
     by = media.by_shape(stats.media)
+    z, done = zipfile.ZipFile(path), set()
     for sl in slides:
-        out += _slide(sl, path.name, imgs, by, stats)
+        out += _slide(sl, path.name, imgs, by, stats, z, done)
+    out += embedded.orphan_lines(z, "ppt/", done, path.name)
     out += _media_section(stats.media, path.name)
     return "\n".join(out).rstrip() + "\n", stats
 
@@ -320,7 +337,7 @@ def _media_section(media_list, fname) -> list:
     return out + [""]
 
 
-def _slide(sl, fname, imgs, media_by_shape, stats) -> list:
+def _slide(sl, fname, imgs, media_by_shape, stats, z=None, done=None) -> list:
     out = [struct_heading(f"スライド {sl.index}"), src(fname, f"スライド{sl.index} | {sl.path}")]
     if sl.hidden:
         out.append(note("このスライドは非表示スライド(show=0)"))
@@ -328,7 +345,8 @@ def _slide(sl, fname, imgs, media_by_shape, stats) -> list:
         out.append(note(f"スライド画像: {IMG_REL_DIR}/{imgs[sl.index - 1].name}"))
     lanes, seq = order(sl.shapes, sl.size[0])
     ctx = _Ctx({s.id: s for s in sl.shapes}, frozenset(x.id for _, _, f, h in lanes for x in (f, h)),
-               media_by_shape, stats, frozenset(f.id for _, _, f, _ in lanes))
+               media_by_shape, stats, frozenset(f.id for _, _, f, _ in lanes), z,
+               done if done is not None else set())
     byid = ctx.byid
     if lanes:
         stats.lane_slides += 1

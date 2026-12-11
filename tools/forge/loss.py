@@ -14,7 +14,7 @@ from typing import Dict, Optional
 
 from lxml import etree
 
-from . import pptx_media, xlsx_xml
+from . import embedded, pptx_media, xlsx_xml
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 A = "http://schemas.openxmlformats.org/drawingml/2006/main"
@@ -26,6 +26,37 @@ O = "urn:schemas-microsoft-com:office:office"
 WP15 = "http://schemas.microsoft.com/office/word/2012/wordprocessingDrawing"
 XDR = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
 URI_CHART = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+URI_CHARTEX = "http://schemas.microsoft.com/office/drawing/2014/chartex"
+
+
+def _embedded_items(z, prefix: str, uris) -> dict:
+    """グラフ/SmartArt は文字・参照式・キャッシュを出力済み（embedded.py）。
+
+    count は未出力数。参照（graphicData）とパーツの両方を見て、多い方を母数にする
+    （ChartEx は uri が別で、旧版は数え落としていた。参照切れパーツは未出力に数える）。
+    埋め込みブックと軸目盛り等の描画文字列は残る喪失として別に数える。
+    """
+    charts, diagrams = embedded.chart_parts(z, prefix), embedded.diagram_parts(z, prefix)
+    refs_c, refs_d = uris[URI_CHART] + uris[URI_CHARTEX], uris[URI_DGM]
+    books = 0
+    for part in charts:
+        books += sum(1 for e in etree.fromstring(z.read(part)).iter()
+                     if e.tag.split("}")[1] == "externalData")
+    return {
+        "charts": _item(max(0, refs_c - len(charts)),
+                        "未出力のグラフ参照（参照先パーツが無い分）。output はグラフパーツ数で、"
+                        "タイトル等の段落・参照式・キャッシュ値を出力済み。chartex は cx: の件数。"
+                        "軸目盛り・データラベルの描画文字列と色・配置は未出力（数えていない）",
+                        output=len(charts), references=refs_c,
+                        chartex=sum(1 for c in charts if etree.fromstring(z.read(c)).tag.startswith(f"{{{URI_CHARTEX}}}"))),
+        "chart_embedded_workbooks": _item(books, "グラフの externalData（埋め込みブック）の数。"
+                                          "中身は未転記（グラフXMLのキャッシュは出力。キャッシュと食い違う可能性は判定しない）"),
+        "smartart": _item(max(0, refs_d - len(diagrams)),
+                          "未出力の SmartArt 参照（データパーツが無い分）。output はデータパーツ数で、"
+                          "図形テキストと接続 id 関係を出力済み。描画パーツは同じ文字のコピーのため本文未出力、"
+                          "レイアウトの意味は解釈していない",
+                          output=len(diagrams), references=refs_d),
+    }
 URI_DGM = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
 DOCX_STORY = re.compile(r"word/(document|header\d*|footer\d*|footnotes|endnotes|comments)\.xml$")
 
@@ -96,8 +127,7 @@ def docx(path: Path, stats) -> Dict[str, dict]:
                         "本文・ヘッダ/フッタ・脚注・コメント内の a:blip と v:imagedata の数（画像内の文字は出力されない。"
                         "代替テキストも現状は出していない）"),
         "media_files": _item(_media(z, "word/media/"), "word/media/ 配下のファイル数"),
-        "charts": _item(uris[URI_CHART], "graphicData uri=chart の数（グラフ内の文字・数値は出力されない）"),
-        "smartart": _item(uris[URI_DGM], "graphicData uri=diagram の数（SmartArt 内の文字は出力されない）"),
+        **_embedded_items(z, "word/", uris),
         "ole_objects": _item(_count(roots, f"{{{O}}}OLEObject"), "o:OLEObject の数"),
         "video": _item(_count(roots, f"{{{WP15}}}webVideoPr") + _count(roots, f"{{{A}}}videoFile"),
                        "wp15:webVideoPr（オンラインビデオ）と a:videoFile の数"),
@@ -192,11 +222,13 @@ def pptx(path: Path, stats=None) -> Dict[str, dict]:
         "connectors_unconnected": _item(none, "p:cxnSp のうち stCxn も endCxn も無いもの（接続先が不明）"),
         "connectors_half_connected": _item(half, "p:cxnSp のうち片端だけ接続のもの"),
         "connectors_connected": _item(both, "参考: 両端接続の p:cxnSp（喪失ではない）"),
-        "charts": _item(uris[URI_CHART], "graphicData uri=chart の数"),
-        "smartart": _item(uris[URI_DGM], "graphicData uri=diagram の数（検証器は SmartArt の文字を欠落として数える）"),
+        **_embedded_items(z, "ppt/", uris),
         "ole_objects": _item(_count(slides, f"{{{P}}}oleObj"), "p:oleObj の数"),
         "video_audio": _item(_count(slides, f"{{{A}}}videoFile") + _count(slides, f"{{{A}}}audioFile"),
                              "a:videoFile と a:audioFile の数"),
+        "master_layout_ole_objects": _item(_count(masters, f"{{{P}}}oleObj"),
+                                           "スライドマスタ/レイアウト上の p:oleObj（mc:Fallback 除く）。"
+                                           "スライド上の OLE とは別で、MDには出ない"),
         "master_layout_text_shapes": _item(master_text, "スライドマスタ/レイアウト上の、プレースホルダでない文字入り図形の数"
                                            "（描画には出るがMDには出ない）"),
         **(_pptx_stats_items(stats) if stats is not None else {}),
@@ -218,7 +250,7 @@ def xlsx(path: Path) -> Dict[str, dict]:
     cf = [b for sh in sheets for b in sh.iter(f"{{{S}}}conditionalFormatting")]
     ext = lambda tag: sum(len(list(sh.iter(f"{{{xlsx_xml.X14}}}{tag}"))) for sh in sheets)
     titles = [d for d in book.defined_names if d["name"] == "_xlnm.Print_Titles"]
-    shape_text = sum(1 for d in drawings for sp in d.iter(f"{{{XDR}}}sp")
+    shape_text = sum(1 for d in drawings for tag in ("sp", "cxnSp") for sp in d.iter(f"{{{XDR}}}{tag}")
                      if any((t.text or "").strip() for t in sp.iter(f"{{{A}}}t")))
     threaded = sum(len(list(etree.fromstring(z.read(n)).iter(
         "{http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments}threadedComment")))
@@ -226,8 +258,11 @@ def xlsx(path: Path) -> Dict[str, dict]:
     return {
         "images": _item(_count(drawings, f"{{{XDR}}}pic"), "描画パーツ上の xdr:pic の数（画像は出力されない）"),
         "media_files": _item(_media(z, "xl/media/"), "xl/media/ 配下のファイル数"),
-        "charts": _item(_graphic_uris(drawings)[URI_CHART], "描画パーツ上の graphicData uri=chart の数"),
-        "drawing_text_shapes": _item(shape_text, "描画パーツ上の文字入り図形 xdr:sp の数（図形内の文字は出力されない）"),
+        **_embedded_items(z, "xl/", _graphic_uris(drawings)),
+        "drawing_text_shapes": _item(0, "未出力の描画図形文字。output は文字入り図形 xdr:sp / xdr:cxnSp の数で、"
+                                     "文字とアンカーを出力済み（文字なし図形・コネクタは数だけ）", output=shape_text),
+        "ole_objects": _item(sum(len(list(sh.iter(f"{{{S}}}oleObject"))) for sh in sheets),
+                             "シートの oleObject の数（progId・パーツはMDに記録、中身は未転記）"),
         "hyperlinks": _item(sum(len(list(sh.iter(f"{{{S}}}hyperlink"))) for sh in sheets),
                             "セルハイパーリンクの数（表示文字はセル値として出るが、リンク先は出力されない）"),
         "threaded_comments": _item(threaded, "スレッドコメント（xl/threadedComments）の数（通常のセルコメントは出力するが、"
@@ -242,9 +277,10 @@ def xlsx(path: Path) -> Dict[str, dict]:
         "fill_colors_without_rrggbb": _item(sum(1 for _, t in solid if not re.match(r"[0-9A-F]{6}", t)),
                                             "solid 塗りだが RRGGBB に解決できないセル数（theme欠落・システム色・auto等。"
                                             "元の指定自体はMDに残す）"),
-        "data_validations": _item(ext("dataValidation"), "未出力のデータ検証＝拡張（x14:dataValidation。シート跨ぎリスト等）。"
-                                  "標準の dataValidation は式・メッセージ含め出力済み（output / list_type）",
-                                  output=len(dv), list_type=sum(1 for d in dv if d.get("type") == "list")),
+        "data_validations": _item(0, "未出力のデータ検証。標準（output / list_type）と拡張 x14（x14_output。"
+                                  "シート跨ぎリスト等）の両方を式・メッセージ含め出力済み",
+                                  output=len(dv), list_type=sum(1 for d in dv if d.get("type") == "list"),
+                                  x14_output=ext("dataValidation")),
         "conditional_formats": _item(ext("conditionalFormatting"),
                                      "未出力の条件付き書式＝拡張（x14:conditionalFormatting）。標準分はルール・式・dxfの"
                                      "塗り/文字色を出力済みだが評価はしておらず、dxfの罫線等の詳細は要素名のみ"

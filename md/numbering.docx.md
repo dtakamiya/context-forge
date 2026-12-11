@@ -1,4 +1,4 @@
-<!-- forge-md 1.2 | source: numbering.docx | type: docx | sha256: 92dd53a793c3f379 -->
+<!-- forge-md 1.3 | source: numbering.docx | type: docx | sha256: 92dd53a793c3f379 -->
 > 【変換器】このファイルは元資料の忠実な文字起こしである。要約・言い換え・補完はしていない。原文以外の可視文言は『> 【変換器】』行と『〔…〕』見出しだけ。出所は <!-- src: --> コメント。
 
 <!-- src: numbering.docx | 段落1 -->

@@ -9,8 +9,9 @@
   断片数 / 一致 / 欠落 / カバレッジ% / 順序逆転(docx・xlsx本文のみ) /
   変換器が足した行数(『> 【変換器】』行と『〔…〕』見出し) /
   原文にもMD構文にも由来しない残余文字数（= 無印の余分な追加の疑い）
-xlsx はセル値・コメント・数式に加え、データ検証の式/入力・エラーメッセージと条件付き書式の
-式/対象文字列も断片にする（変換器はこれらを変換器行の外に原文引用する規約なので、可視本文で
+xlsx はセル値・コメント・数式に加え、データ検証（x14拡張含む）の式/入力・エラーメッセージと条件付き書式の
+式/対象文字列、描画図形の文字も断片にする。3形式ともグラフ（c:/cx: の段落・参照式・キャッシュ値）と
+SmartArt データの文字を断片にする（OLE・埋め込みブック・軸目盛り等の描画文字列は対象外）（変換器はこれらを変換器行の外に原文引用する規約なので、可視本文で
 そのまま照合できる。塗り・印刷タイトル等の書式の事実はテキスト断片ではないため見ていない）。
 docx の自動採番ラベルは XML に無い文字のため、出所コメントの申告（num="…" @L…）どおりの位置にあるものだけ
 残余から除く（採番の正しさは保証しない）。--pdf で LibreOffice の描画文字と照合する（無ければ理由つきでスキップ）。
@@ -35,6 +36,9 @@ A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 S = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
 RELNS = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+C = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
+CX = "{http://schemas.microsoft.com/office/drawing/2014/chartex}"
+X14 = "{http://schemas.microsoft.com/office/spreadsheetml/2009/9/main}"
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -67,6 +71,26 @@ def _docx_paras(el, out):
         _docx_paras(ch, out)
 
 
+def _embedded_frags(z, prefix):
+    """グラフ（c:/cx:）と SmartArt データの断片。変換器とは別に、要素単位で直接数える。
+
+    グラフ: リッチテキスト段落 a:p、参照式 f、キャッシュ/リテラル値 v、ChartEx の pt。
+    SmartArt: データパーツの a:p（描画パーツは同じ文字のコピーなので数えない）。
+    軸目盛り等の描画文字列と OLE/埋め込みブックの中身は断片にしない（喪失レポート側）。
+    """
+    out = []
+    for n in sorted(z.namelist()):
+        if re.match(rf"{prefix}charts/chart\d+\.xml$", n):
+            root = ET.fromstring(z.read(n))
+            out += _a_paras(root)
+            for e in root.iter():
+                if e.tag in (C + "f", CX + "f", C + "v", CX + "v", CX + "pt") and (e.text or "").strip():
+                    out.append(e.text)
+        elif re.match(rf"{prefix}diagrams/data\d+\.xml$", n):
+            out += _a_paras(ET.fromstring(z.read(n)))
+    return out
+
+
 def extract_docx(path):
     z = zipfile.ZipFile(path)
     body = []
@@ -75,7 +99,7 @@ def extract_docx(path):
     for n in z.namelist():
         if re.match(r"word/(header|footer|footnotes|endnotes|comments)\d*\.xml$", n):
             _docx_paras(ET.fromstring(z.read(n)), extras)
-    return [t for t in body if t.strip()], [t for t in extras if t.strip()]
+    return [t for t in body if t.strip()], [t for t in extras if t.strip()] + _embedded_frags(z, "word/")
 
 
 def _shared(z):
@@ -152,6 +176,14 @@ def extract_xlsx(path):
                     for cm in ET.fromstring(z.read(cp)).iter(S + "comment"):
                         txt = "".join(x.text or "" for x in cm.iter(S + "t"))
                         frags.append((f"{name}!{cm.get('ref')}(comment)", txt, "str"))
+        for dv in root.iter(X14 + "dataValidation"):
+            texts = [e.text for e in dv.iter() if e.tag.endswith("}f")]
+            texts += [dv.get(a) for a in ("promptTitle", "prompt", "errorTitle", "error")]
+            frags += [(f"{name}!(dataValidation x14)", t, "aux") for t in map(_decode_ooxml, texts) if t.strip()]
+    for n in sorted(z.namelist()):   # 描画図形の文字（グラフ/SmartArt は _embedded_frags）
+        if re.match(r"xl/drawings/drawing\d+\.xml$", n):
+            frags += [(f"(drawing {n})", t, "aux") for t in _a_paras(ET.fromstring(z.read(n)))]
+    frags += [("(chart/diagram)", t, "aux") for t in _embedded_frags(z, "xl/")]
     return frags
 
 
@@ -182,10 +214,7 @@ def extract_pptx(path):
         frags += _a_paras(ET.fromstring(z.read(n)))
     for n in sorted((n for n in names if re.match(r"ppt/notesSlides/notesSlide\d+\.xml$", n)), key=num):
         frags += _a_paras(ET.fromstring(z.read(n)), skip_ph=("sldImg", "sldNum", "hdr", "dt", "ftr"))
-    for n in names:  # SmartArt: 変換器は未対応。欠落として表面化させる
-        if re.match(r"ppt/diagrams/data\d+\.xml$", n):
-            frags += _a_paras(ET.fromstring(z.read(n)))
-    return frags
+    return frags + _embedded_frags(z, "ppt/")
 
 
 # ------------------------------------------------------------ MD 側
@@ -274,13 +303,13 @@ def split_md(text, kind):
     if kind == "xlsx":
         # 固定構文の除去は行表現（と表の再掲）だけに適用する。コメント・データ検証等の
         # 原文引用に {…} や日付らしい文字列があっても消さないため。
-        date = re.compile(r"\d{4}-\d\d-\d\d(?:T\d\d:\d\d:\d\d)?")  # 日付セルのISO表記（元値は座標つき確認で検証）
+        # 日付セルのISO表記だけ除く（元値は座標つき確認で検証）。文字列セル中の日付らしい
+        # 文字列（実物の『ex) 1999-01-08』）まで消さないよう、{日付 タグの直前だけに限る
+        date = re.compile(r"\d{4}-\d\d-\d\d(?:T\d\d:\d\d:\d\d(?:\.\d+)?)?(?= \{日付)")
         lines = []
         for line in visible.split("\n"):
             if XLSX_ROW.match(line):
-                line = date.sub("", XLSX_TAG.sub("", XLSX_COORD.sub("", XLSX_ROW.sub("", line))))
-            elif line.startswith("| "):
-                line = date.sub("", line)
+                line = XLSX_TAG.sub("", XLSX_COORD.sub("", XLSX_ROW.sub("", date.sub("", line))))
             lines.append(line)
         visible = "\n".join(lines)
     return visible, n_notes
@@ -291,6 +320,27 @@ def norm(s: str) -> str:
     s = s.replace("<br>", "\n").replace("\\|", "|").replace("\\\\", "\\")
     s = re.sub(r"[^\S\n]+", "", s.replace("\r", ""))
     return re.sub(r"\n+", "\n", s)
+
+
+def _find_boundary(hay, needle):
+    """境界（行頭・構文・消費済み）に接する出現を優先する。
+
+    貪欲な最初の部分一致だと、実物で『台帳\\nシステム』が『基本台帳\\nシステム』の
+    末尾を食い、『基本台帳』が欠落＋余分として二重に誤判定された。
+    """
+    if not needle:
+        return -1
+    best, best_score, i = -1, -1, hay.find(needle)
+    while i >= 0:
+        j = i + len(needle)
+        score = (i == 0 or hay[i - 1] in "\n\0" or hay[i - 1] in SYNTAX_CHARS) + \
+                (j >= len(hay) or hay[j] in "\n\0" or hay[j] in SYNTAX_CHARS)
+        if score > best_score:
+            best, best_score = i, score
+            if score == 2:
+                break
+        i = hay.find(needle, i + 1)
+    return best
 
 
 def match(fragments, visible, ordered):
@@ -309,7 +359,7 @@ def match(fragments, visible, ordered):
     remaining = v
     for f in sorted(fragments, key=lambda s: -len(norm(s))):
         nf = norm(f).strip("\n")
-        i = remaining.find(nf)
+        i = _find_boundary(remaining, nf)
         if i < 0:
             missing.append(f)
         else:
@@ -383,7 +433,8 @@ def _sheet_section(raw: str, sheet: str) -> str:
 
 
 def _num_present(raw: str, coord: str, v: str) -> bool:
-    m = re.search(rf"(?<![A-Z0-9]){coord}(?:\([A-Z0-9:]+結合\))?=([^|\n]*)", raw)
+    # セル構文の位置だけを見る（数式中の『AM20=13』や『AJ13=""』をセルと誤認しない。実物で発生）
+    m = re.search(rf"(?m)(?:^- 行\d+(?: \[非表示行\])?: | \| ){coord}(?:\([A-Z0-9:]+結合\))?=([^|\n]*)", raw)
     if not m:
         return False
     seg = m.group(0)
