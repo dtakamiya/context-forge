@@ -2,7 +2,8 @@
 
 業務要件定義の資料（docx / xlsx / pptx / 画像）を、**資料のまま** Markdown にする。
 解釈・要約・言い換えはしない。システム要件定義はそのMDを元に別工程で行う。
-設計は [DESIGN.md](DESIGN.md)。サンプルは完全な架空（社内備品貸出）で、実資料は使っていない。
+設計は [DESIGN.md](DESIGN.md)、限界と既知の不具合の正本は [docs/limitations.md](docs/limitations.md)
+（変更履歴・pptxコメント等の未対応、信頼できない資料の扱いを含む。実資料の前に読む）。サンプルは完全な架空（社内備品貸出）で、実資料は使っていない。
 
 ## 動かし方（Python 3.9 / 3.12）
 
@@ -115,7 +116,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 | flow-deck.pptx | 67 | 0 | 100% | （対象外） | 121 | 0 | — |
 | flow.png | — | — | 検証対象外（転記） | — | — | — | — |
 
-100% は「断片が含まれる」ことだけを示す。読み順・意味・矢印の正しさは別（DESIGN.md の限界）。
+100% は「検証器が定義した断片が空白正規化後に含まれる」ことだけを示す。定義の外の
+テキスト・空白・読み順・意味・矢印の正しさは別（[docs/limitations.md](docs/limitations.md)）。
 採番ラベルは XML に無い文字なので、出所コメントの申告どおりの位置にあるものだけ余分字から除いている。
 **余分0は採番の正しさを意味しない**（正しさは `--pdf` の採番一致率で見る）。PDF照合（LibreOffice環境で実行、2026-12-11）: 自作 numbering.docx は採番一致 14/15
 （不一致1件は lvlRestart=0 の段落で、仕様どおりリセットしない変換器と、リセットする
@@ -130,7 +132,7 @@ project-plan.docx 64/64 とも採番一致100%、コメント132件は全件ア�
 
 - 出力例: 見出しは `## 1.1 目的`（見出し記号とラベルの両方）、本文は `(1) 申請者が…`、記号箇条書きは `- 備品は…`。
   ラベルと本文の区切りは suff=tab/space なら半角空白1つ、nothing なら無し。
-  Markdown の順序付きリストと解釈されうる `1. …` もエスケープしない（DESIGN の「MD記法の置換は2つだけ」に従う）。
+  Markdown の順序付きリストと解釈されうる `1. …` もエスケープしない（DESIGN の原文保持に従う）。
 - 出所コメントの申告: `<!-- src: … | 段落12 | num="3.2" numId=5 ilvl=1 @L1 -->`。
   `@L` は出所コメント以降の行番号、表セルは `@L3C2P1`（行・列・セル内の `<br>` 区切りの何番目か）。
   記号は `bullet="\uf0b7"`、未対応書式は `num?=書式名`（ラベルは出さず `> 【変換器】採番ラベル未再現…` を置く）。
@@ -149,7 +151,7 @@ project-plan.docx 64/64 とも採番一致100%、コメント132件は全件ア�
 | decimal, decimalHalfWidth, decimalZero, decimalFullWidth, decimalFullWidth2 | 対応 |
 | decimalEnclosedCircle, decimalEnclosedCircleChinese | 1〜20（①〜⑳）のみ。21以上は未対応扱い |
 | upperRoman, lowerRoman (1〜3999), upperLetter, lowerLetter (A..Z, AA, BB…) | 対応 |
-| aiueo（半角ｱｲｳ）, aiueoFullWidth（アイウ）, iroha, irohaFullWidth | 文字数の範囲内のみ（46/48）。超えたら未対応扱い |
+| aiueo（半角ｱｲｳ）, aiueoFullWidth（アイウ）, iroha, irohaFullWidth | 文字数の範囲内のみ（46/47）。超えたら未対応扱い |
 | japaneseCounting（一〜九十九） | 99 まで |
 | none, bullet | 対応（none は空、bullet は `- ` と出所に記号） |
 | 上記以外（ganada, chineseCounting, ideographTraditional, ordinal, cardinalText, ハングル・アラビア系、カスタム書式等） | **未対応**: ラベルを出さず変換器注記＋喪失レポートに数える |
