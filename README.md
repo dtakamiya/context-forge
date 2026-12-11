@@ -3,7 +3,7 @@
 業務要件定義の資料（docx / xlsx / pptx / 画像）を、**資料のまま** Markdown にする。
 解釈・要約・言い換えはしない。システム要件定義はそのMDを元に別工程で行う。
 設計は [DESIGN.md](DESIGN.md)、限界と既知の不具合の正本は [docs/limitations.md](docs/limitations.md)
-（変更履歴・pptxコメント等の未対応、信頼できない資料の扱いを含む。実資料の前に読む）。サンプルは完全な架空（社内備品貸出）で、実資料は使っていない。
+（変更履歴ガードの範囲・pptxコメント等の未対応、信頼できない資料の扱いを含む。実資料の前に読む）。サンプルは完全な架空（社内備品貸出）で、実資料は使っていない。
 
 ## 動かし方（Python 3.9 / 3.12）
 
@@ -48,7 +48,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
   `.docx`/`.xlsx`/`.pptx`/`.png`）、隠しファイル・隠しフォルダ（中に入らない）、
   `~$` 一時ファイル、シンボリックリンク（循環・範囲外参照を避けるため辿らない）、
   転記ファイル、空フォルダを、理由つきで表示し `<出力>/_convert-report.json` に残す。
-- **失敗しても続行**: 壊れたファイル等は1件の失敗として記録し、残りを変換して
+- **失敗しても続行**: 壊れたファイルや未確定の変更履歴つき docx（下記）は1件の失敗として記録し、残りを変換して
   終了コード1（`--fail-fast` で最初の失敗で止め、未処理分もレポートに残す）。
   大文字小文字・Unicode正規化だけ違う名前は出力衝突として両方を失敗に数える
   （黙って上書きしない）。終了コードは全コマンド共通で
@@ -89,6 +89,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 |---|---|
 | `context-forge`, `tools/context_forge.py` | 統一入口（convert / verify / guide への振り分けのみ） |
 | `tools/forge_tree.py` | 対象ファイルの列挙（再帰・対象外の理由・出力衝突）。変換器・検証器・ガイドで共有 |
+| `tools/docx_revisions.py` | docx 変更履歴ガード（検出要素・走査パーツの正本）。変換器・検証器で共有 |
 | `skills/context-forge/` | Claude Code スキル（エージェント向け手順。グローバル設定へは未投入） |
 | `tools/forge_md.py`, `tools/forge/` | 忠実MD化（docx_md / docx_numbering / xlsx_md / xlsx_xml / pptx_md / pptx_model / pptx_geom / pptx_media / embedded / markup）と喪失レポート（loss） |
 | `tools/forge_guide.py`, `docs/reading-guide.md` | 読みガイド雛形・図形id引用検証と、ガイド/画像転記の手順 |
@@ -124,6 +125,26 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 LibreOffice の描画差）。実物6件では requirements-template.docx 329/329・
 project-plan.docx 64/64 とも採番一致100%、コメント132件は全件アンカー位置に出た。
 副指標「PDFにありMDに無い行」は行分割ノイズが大きく、発見用の参考値にとどまる。
+
+## docx: 変更履歴ガード（2026-12-12）
+
+未確定の変更履歴がある docx は**変換も検証もしない**（承諾/却下の自動適用はしない。
+履歴つきのままでは削除が黙って落ち、挿入が通常本文と区別なく出て欠落0になりうるため）。
+Word 等で承諾/却下を人間が決めて履歴を解消してから再変換する。
+
+- 検出: 挿入・削除・移動と範囲マーカー（段落マーク・表の行・採番の位置のもの含む）、
+  孤立した `w:delText` / `w:delInstrText`、customXml の範囲マーカー、セルの挿入・削除・結合、
+  プロパティ変更9種（書式だけでも止める。スタイル・採番・結合・番号を変えうるため）、
+  MS-DOCX の競合拡張。走査は `word/*.xml` と `word/glossary/*.xml`（ヘッダー・脚注・
+  コメント・styles・numbering・settings 含む）。一覧・根拠・見ない範囲の正本は
+  `tools/docx_revisions.py` と [docs/limitations.md](docs/limitations.md)。
+- 一括変換ではその1件だけ失敗（終了コード1、残りは続行）し、`_convert-report.json` に
+  `status: tracked_changes`、要素名・件数・パーツ名の内訳を残す（本文・作者名は出さない。
+  件数は要素の数で Word の変更件数ではない）。古い出力MDは消さないが
+  `stale_output_present` と警告文で今回の結果でないと明記し、検証器も MD の有無より先に
+  同じガードで止める（古いMDが欠落0で通らない）。
+- `settings.xml` の `w:trackRevisions` が ON なだけで履歴の実体が無い資料は、止めずに
+  変換・検証して警告を残す（設定であって未確定の変更ではないため）。
 
 ## docx: 自動採番
 
@@ -182,7 +203,7 @@ LibreOffice（`soffice --headless --convert-to pdf`、専用の一時プロフ�
 
 | 形式 | 項目（数え方は JSON の method に記載） |
 |---|---|
-| docx | 画像参照（a:blip・v:imagedata）、media ファイル、OLE、動画、未対応の採番書式（書式別）、結果の無いフィールド（種類別）、アンカー不明コメント。グラフ/SmartArt は出力済み（count=参照切れ分）、グラフ埋め込みブックは未転記 |
+| docx | 変更履歴（変換できた資料では常に0。あれば変換自体を止める。`w:trackRevisions` 設定の有無つき）、画像参照（a:blip・v:imagedata）、media ファイル、OLE、動画、未対応の採番書式（書式別）、結果の無いフィールド（種類別）、アンカー不明コメント。グラフ/SmartArt は出力済み（count=参照切れ分）、グラフ埋め込みブックは未転記 |
 | pptx | 画像（p:pic）、media ファイル、未接続/片側接続のコネクタ（参考に両端接続数）、未接続端点の候補あり/拮抗/なし、矢印図形の端点と未計算数、レーン未検出スライド、画像の転記済み/未転記（a:blip＋asvg:svgBlip）、SVG内<text>要素数、画像レイヤー参照、参照切れ、OLE（スライド/マスタ別）、動画・音声、マスタ/レイアウト上の非プレースホルダ文字図形。グラフ/SmartArt は docx と同じ |
 | xlsx | 画像、media ファイル、OLE、ハイパーリンク先、スレッドコメント、行・列既定書式の solid 塗り、solid 以外のパターン塗り、RRGGBBに解決できない塗り、拡張（x14）の条件付き書式。解消済み項目（空セル塗り・標準＋x14の検証・標準の条件付き書式・印刷タイトル・描画図形の文字・グラフ/SmartArt）は count=未出力数、出力済み件数は内訳 |
 

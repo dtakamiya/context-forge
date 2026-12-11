@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 """忠実度検証: 元資料から独立に抽出した全テキスト断片が、生成MDに含まれるかを突き合わせる。
 
-独立性: forge/ のコードは一切 import しない（対象ファイルの列挙だけは tools/forge_tree.py を
-変換器と共有する。変換した範囲と検証した範囲をずらさないためで、抽出は独立のまま）。
+独立性: forge/ のコードは一切 import しない（対象ファイルの列挙は tools/forge_tree.py、
+docx の変更履歴ガードの定義は tools/docx_revisions.py を変換器と共有する。範囲と
+「何を変更履歴とみなすか」をずらすと、変換器が止めた資料を検証器が欠落0で通しうるため。
+テキスト抽出は独立のままだが、ガード一覧の死角は両者で共通になる）。
+未確定の変更履歴がある docx は、MDがあっても無くても検証せず失敗に数える
+（古い出力MDが欠落0に見える抜け道を塞ぐ。承諾/却下は人間が決める）。
+w:trackRevisions が ON なだけで履歴の実体が無い資料は検証し、警告を結果に残す。
 元資料は zip 内の XML を標準ライブラリ
 (zipfile + xml.etree) だけで直接走査して断片を作る（変換器は lxml / 別ロジック）。
 ただし「何を断片と数えるか」の定義は私(作者)が両方に持つため完全な独立ではない。
@@ -43,6 +48,7 @@ CX = "{http://schemas.microsoft.com/office/drawing/2014/chartex}"
 X14 = "{http://schemas.microsoft.com/office/spreadsheetml/2009/9/main}"
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import docx_revisions  # noqa: E402  (変更履歴ガードの定義のみ変換器と共有。抽出は独立)
 import forge_tree  # noqa: E402  (対象の列挙のみ変換器と共有。抽出は独立)
 
 
@@ -372,8 +378,17 @@ def match(fragments, visible, ordered):
     return missing, reversed_n, residue
 
 
-def check_one(src: Path, md: Path):
+def check_one(src: Path, md: Path, revision_scan=None):
+    """資料1件の照合。docx に未確定の変更履歴があれば TrackedChangesError（MDは読まない）。
+
+    revision_scan は main が MD の有無より先に行ったガード走査の使い回し（省略時はここで走査）。
+    """
     kind = src.suffix.lower().lstrip(".")
+    if kind == "docx":
+        if revision_scan is None:
+            revision_scan = docx_revisions.ensure_no_tracked_changes(src)
+        elif revision_scan.total:
+            raise docx_revisions.TrackedChangesError(revision_scan)
     text = md.read_text(encoding="utf-8")
     numbered, misplaced = [], 0
     if kind == "docx":
@@ -422,6 +437,7 @@ def check_one(src: Path, md: Path):
         "residue_chars": len(residue), "residue_sample": residue[:80],
         "missing_samples": [m[:60] for m in missing[:10]],
         "numbered_paragraphs": len(numbered), "label_misplaced": misplaced,
+        "track_revisions_setting": revision_scan.track_revisions if kind == "docx" else None,
         "_numbered": numbered,
     }
 
@@ -562,7 +578,7 @@ def main(argv=None, prog=None) -> int:
 
     対象外・画像（転記）・MDの無い資料・読めない資料は黙って飛ばさず表示する。
     1件の失敗で残りを落とさない。終了コード: 0=欠落・余分・失敗なし /
-    1=欠落・余分・MDなし・読めない資料のいずれかあり / 2=使い方・入力の誤り。
+    1=欠落・余分・MDなし・未確定の変更履歴・読めない資料のいずれかあり / 2=使い方・入力の誤り。
     """
     ap = argparse.ArgumentParser(prog=prog, description="元XMLを独立に走査して、忠実MDの欠落・余分を数える")
     ap.add_argument("--src", type=Path, default=ROOT / "sample", help="入力フォルダまたは単一ファイル")
@@ -588,12 +604,29 @@ def main(argv=None, prog=None) -> int:
                              "error": "出力パスが衝突します: " + ", ".join(collisions[e.rel])})
             rc = 1
             continue
+        revision_scan = None
+        if e.ext == ".docx":
+            try:   # MDの有無より先にガード（古いMDの欠落0も、MDなしの理由不明も防ぐ）
+                revision_scan = docx_revisions.scan_docx(e.path)
+            except Exception as ex:
+                problems.append({"file": e.rel, "status": "error", "error": f"{type(ex).__name__}: {ex}"})
+                rc = 1
+                continue
+            if revision_scan.total:
+                stale = md.exists()
+                problems.append({"file": e.rel, "status": "tracked_changes",
+                                 "error": revision_scan.message()
+                                 + ("既存の出力MDがありますが検証していません（使わないこと）。" if stale else ""),
+                                 "tracked_changes": revision_scan.as_dict(),
+                                 "stale_output_present": stale})
+                rc = 1
+                continue
         if not md.exists():
             problems.append({"file": e.rel, "status": "missing_md", "error": f"変換MDがありません: {md}"})
             rc = 1
             continue
         try:
-            r = check_one(e.path, md)
+            r = check_one(e.path, md, revision_scan)
         except Exception as ex:   # 壊れた資料1件で残りの検証を落とさない
             problems.append({"file": e.rel, "status": "error", "error": f"{type(ex).__name__}: {ex}"})
             rc = 1
@@ -614,6 +647,8 @@ def main(argv=None, prog=None) -> int:
             print(f"    余分(原文・構文に由来しない)文字: {r['residue_sample']!r}")
         if r["label_misplaced"]:
             print(f"    申告位置に無い採番ラベル: {r['label_misplaced']}")
+        if r.get("track_revisions_setting"):
+            print(f"    警告: {docx_revisions.TRACK_REVISIONS_WARNING}")
         _print_pdf(r)
     for p_ in problems:
         print(f"検証できなかった資料: {p_['file']}: {p_['error']}", file=sys.stderr)

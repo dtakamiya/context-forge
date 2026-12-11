@@ -202,6 +202,11 @@
     }
   },
   "numbering.docx": {
+    "tracked_changes": {
+      "count": 0,
+      "method": "未確定の変更履歴要素（挿入・削除・移動・customXml・セル・プロパティ変更・競合。word/*.xml と word/glossary/*.xml、mc:Fallback 除く）。1つでもあれば変換自体を止めるため、変換できた資料では常に0（tools/docx_revisions.py）。track_revisions_setting はsettings.xml の記録設定が ON か（ON だけでは止めない）",
+      "track_revisions_setting": false
+    },
     "images": {
       "count": 0,
       "method": "本文・ヘッダ/フッタ・脚注・コメント内の a:blip と v:imagedata の数（画像内の文字は出力されない。代替テキストも現状は出していない）"
@@ -258,6 +263,11 @@
     }
   },
   "requirements.docx": {
+    "tracked_changes": {
+      "count": 0,
+      "method": "未確定の変更履歴要素（挿入・削除・移動・customXml・セル・プロパティ変更・競合。word/*.xml と word/glossary/*.xml、mc:Fallback 除く）。1つでもあれば変換自体を止めるため、変換できた資料では常に0（tools/docx_revisions.py）。track_revisions_setting はsettings.xml の記録設定が ON か（ON だけでは止めない）",
+      "track_revisions_setting": false
+    },
     "images": {
       "count": 0,
       "method": "本文・ヘッダ/フッタ・脚注・コメント内の a:blip と v:imagedata の数（画像内の文字は出力されない。代替テキストも現状は出していない）"

@@ -1179,6 +1179,189 @@ def test_cli_single_file_transcript_and_usage():
         assert "図2の転記" in (out / "図2.png.md").read_text(encoding="utf-8")
 
 
+# ---------------------------------------------------------------- docx 変更履歴ガード（合成XMLのみ）
+_REV_NS = ('xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+           ' xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"'
+           ' xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"')
+
+
+def _rev_docx(path, body="<w:p><w:r><w:t>架空の本文</w:t></w:r></w:p>", extra=None):
+    _make_docx(path, f"<w:document {_REV_NS}><w:body>{body}</w:body></w:document>", extra)
+    return path
+
+
+def _rev_part(root, inner):
+    return f"<w:{root} {_REV_NS}>{inner}</w:{root}>"
+
+
+def _tracked_error(fn):
+    import docx_revisions
+    try:
+        fn()
+    except docx_revisions.TrackedChangesError as ex:
+        return ex
+    raise AssertionError("TrackedChangesError が上がらなかった")
+
+
+def test_docx_tracked_ins_del_stops_without_leaking_text_or_author():
+    with tempfile.TemporaryDirectory() as d:
+        src = _rev_docx(Path(d) / "a.docx",
+                        '<w:p><w:ins w:id="1" w:author="架空作者タロウ"><w:r><w:t>架空の挿入文</w:t></w:r></w:ins>'
+                        '<w:del w:id="2" w:author="架空作者タロウ"><w:r><w:delText>架空の削除文</w:delText></w:r></w:del></w:p>')
+        ex = _tracked_error(lambda: docx_md.convert(src))
+        # w:del の中の delText は二重に数えない。本文・作者名は警告にもレポートにも出さない
+        assert ex.scan.as_dict()["counts"] == {"w:del": 1, "w:ins": 1}, ex.scan.as_dict()
+        assert ex.scan.as_dict()["by_part"] == {"word/document.xml": {"w:del": 1, "w:ins": 1}}
+        assert "架空作者タロウ" not in str(ex) and "架空の削除文" not in str(ex) and "架空の挿入文" not in str(ex)
+        assert "承諾/却下を人間が決めて" in str(ex)
+        orphan = _rev_docx(Path(d) / "b.docx",
+                           "<w:p><w:r><w:delText>孤立</w:delText><w:delInstrText> SEQ </w:delInstrText></w:r></w:p>")
+        ex = _tracked_error(lambda: docx_md.convert(orphan))   # 規格上不正でも黙って落とさない
+        assert ex.scan.as_dict()["counts"] == {"w:delInstrText": 1, "w:delText": 1}
+
+
+def test_docx_tracked_every_element_kind_is_detected():
+    import docx_revisions
+    w = ["ins", "del", "moveFrom", "moveTo", "moveFromRangeStart", "moveFromRangeEnd",
+         "moveToRangeStart", "moveToRangeEnd", "delText", "delInstrText",
+         "customXmlInsRangeStart", "customXmlInsRangeEnd", "customXmlDelRangeStart",
+         "customXmlDelRangeEnd", "customXmlMoveFromRangeStart", "customXmlMoveFromRangeEnd",
+         "customXmlMoveToRangeStart", "customXmlMoveToRangeEnd",
+         "cellIns", "cellDel", "cellMerge", "rPrChange", "pPrChange", "tblPrChange",
+         "tblPrExChange", "tblGridChange", "trPrChange", "tcPrChange", "sectPrChange",
+         "numberingChange"]
+    w14 = ["conflictIns", "conflictDel", "customXmlConflictInsRangeStart",
+           "customXmlConflictInsRangeEnd", "customXmlConflictDelRangeStart",
+           "customXmlConflictDelRangeEnd"]
+    assert docx_revisions.REVISION_ELEMENTS == frozenset(w + w14)   # 一覧の欠けをテスト側でも固定する
+    with tempfile.TemporaryDirectory() as d:
+        for prefix, names in (("w", w), ("w14", w14)):
+            for name in names:
+                src = _rev_docx(Path(d) / "x.docx", f"<w:p><{prefix}:{name}/></w:p>")
+                scan = docx_revisions.scan_docx(src)
+                assert scan.as_dict()["counts"] == {f"{prefix}:{name}": 1}, (name, scan.as_dict())
+
+
+def test_docx_tracked_places_parts_and_unreadable_part():
+    import docx_revisions
+    with tempfile.TemporaryDirectory() as d:
+        # 段落マーク・行・セル・プロパティ変更（中の変更前プロパティの写しは数えない）
+        body = ('<w:p><w:pPr><w:rPr><w:ins w:id="1"/></w:rPr>'
+                '<w:pPrChange w:id="2"><w:pPr><w:rPr><w:del w:id="9"/></w:rPr></w:pPr></w:pPrChange></w:pPr>'
+                '<w:r><w:t>架空</w:t></w:r></w:p>'
+                '<w:tbl><w:tr><w:trPr><w:del w:id="3"/></w:trPr>'
+                '<w:tc><w:tcPr><w:cellMerge w:id="4"/></w:tcPr><w:p/></w:tc></w:tr></w:tbl>')
+        scan = docx_revisions.scan_docx(_rev_docx(Path(d) / "a.docx", body))
+        assert scan.as_dict()["counts"] == {"w:cellMerge": 1, "w:del": 1, "w:ins": 1, "w:pPrChange": 1}, scan.as_dict()
+        # 本文が綺麗でも、他のパーツの履歴で止まる（定型でない直下パーツ名・glossary 含む）
+        extra = {"word/header1.xml": _rev_part("hdr", '<w:p><w:ins w:id="1"/></w:p>'),
+                 "word/comments.xml": _rev_part("comments", '<w:comment w:id="0"><w:p><w:del w:id="2"/></w:p></w:comment>'),
+                 "word/footnotes.xml": _rev_part("footnotes", "<w:p><w:pPr><w:pPrChange/></w:pPr></w:p>"),
+                 "word/styles.xml": _rev_part("styles", "<w:style><w:rPr><w:rPrChange/></w:rPr></w:style>"),
+                 "word/numbering.xml": _rev_part("numbering", "<w:numPr><w:numberingChange/></w:numPr>"),
+                 "word/extra-story.xml": _rev_part("document", '<w:p><w:moveTo w:id="3"/></w:p>'),
+                 "word/glossary/document.xml": _rev_part("document", "<w:p><w:cellIns/></w:p>"),
+                 # 走査範囲の外（DrawingML・customXml データ）は数えない
+                 "word/charts/chart1.xml": _rev_part("document", '<w:p><w:ins w:id="8"/></w:p>'),
+                 "customXml/item1.xml": _rev_part("document", '<w:p><w:ins w:id="8"/></w:p>')}
+        src = _rev_docx(Path(d) / "b.docx", extra=extra)
+        scan = docx_revisions.scan_docx(src)
+        assert set(scan.by_part) == set(extra) - {"word/charts/chart1.xml", "customXml/item1.xml"}, scan.as_dict()
+        assert scan.total == 7
+        _tracked_error(lambda: docx_md.convert(src))
+        broken = _rev_docx(Path(d) / "c.docx", extra={"word/header1.xml": "<w:hdr"})
+        try:
+            docx_md.convert(broken)
+            raise AssertionError("読めないパーツを通してしまった")
+        except ValueError as ex:
+            assert "変更履歴の有無を確認できません" in str(ex)
+
+
+def test_docx_track_revisions_setting_only_warns_and_clean_doc_passes():
+    import context_forge
+    import json
+    from forge import loss
+    with tempfile.TemporaryDirectory() as d:
+        src, out = Path(d) / "src", Path(d) / "out"
+        src.mkdir()
+        # 設定 ON（属性なし）＋ rsid ＋ mc:Fallback 内の写しだけなら、未確定の変更ではない
+        on = _rev_docx(src / "on.docx",
+                       '<w:p w:rsidR="00AB"><w:r w:rsidRPr="00CD"><w:t>架空の本文</w:t></w:r>'
+                       '<mc:Fallback><w:ins w:id="1"/></mc:Fallback></w:p>',
+                       {"word/settings.xml": _rev_part("settings", "<w:trackRevisions/>")})
+        _, stats = docx_md.convert_with_stats(on)
+        assert stats.track_revisions is True
+        assert loss.report(on, stats)["tracked_changes"]["track_revisions_setting"] is True
+        assert context_forge.main(["convert", "--src", str(src), "--out", str(out)]) == 0   # 警告だけでは失敗にしない
+        rep = json.loads((out / "_convert-report.json").read_text(encoding="utf-8"))
+        assert rep["converted"] == ["on.docx"] and [x["file"] for x in rep["warnings"]] == ["on.docx"]
+        assert context_forge.main(["verify", "--src", str(src), "--md", str(out)]) == 0
+        res = json.loads((out / "_fidelity.json").read_text(encoding="utf-8"))
+        assert res[0]["missing"] == 0 and res[0]["track_revisions_setting"] is True
+        off = _rev_docx(Path(d) / "off.docx",
+                        extra={"word/settings.xml": _rev_part("settings", '<w:trackRevisions w:val="0"/>')})
+        md, stats = docx_md.convert_with_stats(off)
+        assert stats.track_revisions is False and "架空の本文" in md
+        assert loss.report(off, stats)["tracked_changes"]["count"] == 0
+
+
+def test_cli_tracked_docx_continues_reports_and_marks_stale_output():
+    import context_forge
+    import forge_md
+    import json
+    with tempfile.TemporaryDirectory() as d:
+        src, out = Path(d) / "src", Path(d) / "out"
+        src.mkdir()
+        out.mkdir()
+        _rev_docx(src / "a綺麗.docx")
+        _rev_docx(src / "b履歴.docx", '<w:p><w:ins w:id="1" w:author="架空作者タロウ">'
+                                      '<w:r><w:t>架空の挿入文</w:t></w:r></w:ins></w:p>')
+        _rev_docx(src / "c綺麗.docx")
+        (out / "b履歴.docx.md").write_text("古い出力\n", encoding="utf-8")
+        assert context_forge.main(["convert", "--src", str(src), "--out", str(out)]) == 1
+        rep = json.loads((out / "_convert-report.json").read_text(encoding="utf-8"))
+        assert rep["converted"] == ["a綺麗.docx", "c綺麗.docx"]   # 1件止まっても残りは続行
+        f = rep["failed"][0]
+        assert f["file"] == "b履歴.docx" and f["status"] == "tracked_changes"
+        assert f["tracked_changes"]["counts"] == {"w:ins": 1} and f["stale_output_present"] is True
+        assert "今回の変換結果ではありません" in f["error"]
+        assert "架空作者タロウ" not in json.dumps(rep, ensure_ascii=False)
+        assert "架空の挿入文" not in json.dumps(rep, ensure_ascii=False)
+        assert (out / "b履歴.docx.md").read_text(encoding="utf-8") == "古い出力\n"   # 消さないが使わせない
+        assert "b履歴.docx" not in json.loads((out / "_loss.json").read_text(encoding="utf-8"))
+        # --fail-fast では履歴でも止まり、未処理分が残る
+        out2 = Path(d) / "out2"
+        assert forge_md.main(["--src", str(src), "--out", str(out2), "--fail-fast"]) == 1
+        rep2 = json.loads((out2 / "_convert-report.json").read_text(encoding="utf-8"))
+        assert rep2["converted"] == ["a綺麗.docx"] and rep2["not_attempted"] == ["c綺麗.docx"]
+        assert rep2["failed"][0]["stale_output_present"] is False
+        assert not (out2 / "b履歴.docx.md").exists()   # MDは作らない
+
+
+def test_verify_tracked_docx_never_passes_with_stale_or_missing_md():
+    import context_forge
+    import json
+    with tempfile.TemporaryDirectory() as d:
+        src, out = Path(d) / "src", Path(d) / "out"
+        src.mkdir()
+        out.mkdir()
+        _rev_docx(src / "a綺麗.docx")
+        tracked = _rev_docx(src / "b履歴.docx")                    # まず綺麗な版で正本MDを作る
+        (out / "b履歴.docx.md").write_text(docx_md.convert(tracked), encoding="utf-8")
+        _rev_docx(tracked, '<w:p><w:ins w:id="1"><w:r><w:t>架空の本文</w:t></w:r></w:ins></w:p>')
+        # 断片だけなら古いMDと一致して欠落0になる形でも、ガードが先に止める
+        _tracked_error(lambda: vf.check_one(tracked, out / "b履歴.docx.md"))
+        _rev_docx(src / "c履歴MDなし.docx", '<w:p><w:del w:id="1"><w:r><w:delText>架空</w:delText></w:r></w:del></w:p>')
+        (out / "a綺麗.docx.md").write_text(docx_md.convert(src / "a綺麗.docx"), encoding="utf-8")
+        assert context_forge.main(["verify", "--src", str(src), "--md", str(out)]) == 1
+        res = {r["file"]: r for r in json.loads((out / "_fidelity.json").read_text(encoding="utf-8"))}
+        assert res["a綺麗.docx"]["missing"] == 0 and res["a綺麗.docx"]["residue_chars"] == 0
+        assert res["b履歴.docx"]["status"] == "tracked_changes"
+        assert res["b履歴.docx"]["stale_output_present"] is True and "missing" not in res["b履歴.docx"]
+        assert res["c履歴MDなし.docx"]["status"] == "tracked_changes"   # MDなしではなく理由を言う
+        assert res["c履歴MDなし.docx"]["tracked_changes"]["counts"] == {"w:del": 1}
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:

@@ -11,6 +11,12 @@
   入力の中に出力フォルダがある場合はそのサブツリーを除外する（自分の出力を食わない）。
 - 1件の失敗（壊れたファイル等）で全体は落とさない。残りを変換し、失敗を報告して
   終了コード1（--fail-fast で最初の失敗で止める）。対象外だけでは失敗にしない。
+- docx に未確定の変更履歴があればその資料は変換せず失敗に数える（tools/docx_revisions.py。
+  要素名・件数・パーツ名だけを _convert-report.json に残し、本文・作者名は出さない。
+  承諾/却下の自動適用はしない）。古い出力MDがあっても消さない（再変換は古い出力を
+  掃除しない保守側の方針どおり）が、今回の結果ではないことを stale_output_present と
+  警告文に明記し、検証器も同じガードで止める。w:trackRevisions が ON なだけで履歴の
+  実体が無い資料は変換し、警告としてレポートの warnings に残す。
 - スライド画像化は既定で行う（pptx を soffice+pdftoppm で PNG 化し、MD と同じフォルダの
   slide-images/ へ。コマンドが無ければ MD に未生成と理由を明記して続行）。
   大文字小文字・Unicode正規化だけ違う名前は出力衝突として両方を失敗に数える
@@ -30,6 +36,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import docx_revisions  # noqa: E402
 import forge_tree  # noqa: E402
 from forge import docx_md, loss, pptx_md, xlsx_md  # noqa: E402
 from forge.markup import front_matter, note, src  # noqa: E402
@@ -89,7 +96,7 @@ def main(argv=None, prog=None) -> int:
                   "画像ごとに <資料名>.transcript.md を置いてください", file=sys.stderr)
             return 2
 
-    converted, failed, losses = [], [], {}
+    converted, failed, warnings, losses = [], [], [], {}
     for e in entries:
         if e.kind != "supported":
             continue
@@ -116,6 +123,18 @@ def main(argv=None, prog=None) -> int:
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(text, encoding="utf-8")
             items = loss.report(e.path, stats)
+        except docx_revisions.TrackedChangesError as ex:
+            # 変更履歴は「壊れた」ではなく人間の判断待ち。件数の内訳を構造化して残す。
+            # 古い出力MDは消さない（保守側の方針）が、今回の結果ではないと明記する
+            stale = dest.exists()
+            failed.append({"file": e.rel, "status": "tracked_changes",
+                           "error": str(ex) + ("既存の出力MDが残っていますが今回の変換結果では"
+                                               "ありません（使わないこと）。" if stale else ""),
+                           "tracked_changes": ex.scan.as_dict(), "stale_output_present": stale})
+            print(f"失敗: {e.rel}: {failed[-1]['error']}", file=sys.stderr)
+            if args.fail_fast:
+                break
+            continue
         except Exception as ex:   # 壊れた資料1件で残りを落とさない。理由は報告に残す
             failed.append({"file": e.rel, "error": f"{type(ex).__name__}: {ex}"})
             print(f"失敗: {e.rel}: {failed[-1]['error']}", file=sys.stderr)
@@ -124,6 +143,9 @@ def main(argv=None, prog=None) -> int:
             continue
         print(f"{e.rel} -> {dest}")
         converted.append(e.rel)
+        if getattr(stats, "track_revisions", False):
+            warnings.append({"file": e.rel, "warning": docx_revisions.TRACK_REVISIONS_WARNING})
+            print(f"警告: {e.rel}: {docx_revisions.TRACK_REVISIONS_WARNING}", file=sys.stderr)
         if items is not None:
             losses[e.rel] = items
 
@@ -133,11 +155,11 @@ def main(argv=None, prog=None) -> int:
     not_attempted = [e.rel for e in entries if e.kind == "supported" and e.rel not in done]
     (args.out / "_convert-report.json").write_text(json.dumps(
         {"recursive": not args.no_recursive,   # 入力の絶対パスは書かない（個人のパスを成果物に残さない）
-         "converted": converted, "skipped": skipped, "failed": failed,
+         "converted": converted, "skipped": skipped, "failed": failed, "warnings": warnings,
          "not_attempted": not_attempted},
         ensure_ascii=False, indent=2), encoding="utf-8")
     (args.out / "_loss.json").write_text(json.dumps(losses, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"変換 {len(converted)}件 / 対象外 {len(skipped)}件 / 失敗 {len(failed)}件"
+    print(f"変換 {len(converted)}件 / 対象外 {len(skipped)}件 / 失敗 {len(failed)}件 / 警告 {len(warnings)}件"
           f"（記録: {args.out / '_convert-report.json'}）")
     print(f"喪失レポート（数えた範囲。0 は『数えた範囲では無い』の意味）-> {args.out / '_loss.json'}")
     for name, items in losses.items():

@@ -10,6 +10,9 @@
   Word/LibreOffice が別ストーリーをどう数えるかは PDF 照合で確かめる対象（近似）。
 コメント: commentReference のある段落（無ければ commentRangeStart の段落）の直後に置く。
   表内の段落なら表の直後（行・列を明記）。特定できないものだけ末尾に「アンカー不明」。
+変更履歴: 未確定の変更履歴があれば変換せず TrackedChangesError（tools/docx_revisions.py。
+  検証器と共有するガード。承諾/却下の自動適用はしない）。w:trackRevisions が ON なだけで
+  履歴の実体が無い資料は変換し、Stats.track_revisions に残す（警告は CLI 側）。
 """
 from __future__ import annotations
 
@@ -21,6 +24,7 @@ from typing import Dict, List, Optional
 
 from lxml import etree
 
+import docx_revisions   # tools/ 直下。検証器と共有する変更履歴ガード（forge_tree と同じ置き方）
 from . import docx_numbering as numbering
 from . import embedded
 from .markup import cell_text, front_matter, md_table, note, one_line, src, struct_heading
@@ -107,6 +111,7 @@ class Stats:
     comments_total: int = 0
     comments_anchored: int = 0
     comments_unanchored: List[str] = field(default_factory=list)
+    track_revisions: bool = False   # settings.xml の記録設定が ON（履歴の実体は無い。あれば変換自体を止める）
 
 
 @dataclass
@@ -454,9 +459,14 @@ def _refs_in_parts(z: zipfile.ZipFile) -> Dict[str, str]:
 
 
 def convert_with_stats(path: Path):
-    """(MD文字列, Stats)。Stats は喪失レポート（forge/loss.py）が使う。"""
+    """(MD文字列, Stats)。Stats は喪失レポート（forge/loss.py）が使う。
+
+    未確定の変更履歴があれば docx_revisions.TrackedChangesError（MDは作らない）。
+    """
+    revisions = docx_revisions.ensure_no_tracked_changes(path)
     z = zipfile.ZipFile(path)
     doc = _Doc(z, path.name)
+    doc.stats.track_revisions = revisions.track_revisions
     body = etree.fromstring(z.read("word/document.xml")).find(_q("body"))
     out = front_matter(path, "docx")
     out += doc.body(body)

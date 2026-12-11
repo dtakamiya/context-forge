@@ -123,6 +123,12 @@ def docx(path: Path, stats) -> Dict[str, dict]:
     fields = _fields_without_result(roots)
     unsup = Counter(u.split(" @ ")[0] for u in stats.unsupported)
     return {
+        "tracked_changes": _item(0, "未確定の変更履歴要素（挿入・削除・移動・customXml・セル・"
+                                 "プロパティ変更・競合。word/*.xml と word/glossary/*.xml、"
+                                 "mc:Fallback 除く）。1つでもあれば変換自体を止めるため、変換できた資料では"
+                                 "常に0（tools/docx_revisions.py）。track_revisions_setting は"
+                                 "settings.xml の記録設定が ON か（ON だけでは止めない）",
+                                 track_revisions_setting=bool(getattr(stats, "track_revisions", False))),
         "images": _item(_count(roots, f"{{{A}}}blip") + _count(roots, f"{{{V}}}imagedata"),
                         "本文・ヘッダ/フッタ・脚注・コメント内の a:blip と v:imagedata の数（画像内の文字は出力されない。"
                         "代替テキストも現状は出していない）"),
