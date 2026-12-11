@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """忠実度検証: 元資料から独立に抽出した全テキスト断片が、生成MDに含まれるかを突き合わせる。
 
-独立性: forge/ のコードは一切 import しない。元資料は zip 内の XML を標準ライブラリ
+独立性: forge/ のコードは一切 import しない（対象ファイルの列挙だけは tools/forge_tree.py を
+変換器と共有する。変換した範囲と検証した範囲をずらさないためで、抽出は独立のまま）。
+元資料は zip 内の XML を標準ライブラリ
 (zipfile + xml.etree) だけで直接走査して断片を作る（変換器は lxml / 別ロジック）。
 ただし「何を断片と数えるか」の定義は私(作者)が両方に持つため完全な独立ではない。
 
@@ -40,6 +42,8 @@ C = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
 CX = "{http://schemas.microsoft.com/office/drawing/2014/chartex}"
 X14 = "{http://schemas.microsoft.com/office/spreadsheetml/2009/9/main}"
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import forge_tree  # noqa: E402  (対象の列挙のみ変換器と共有。抽出は独立)
 
 
 # ------------------------------------------------------------ 抽出（独立経路）
@@ -553,29 +557,50 @@ def _print_pdf(r):
             print(f"      PDFのみ: {e}")
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--src", type=Path, default=ROOT / "sample")
-    ap.add_argument("--md", type=Path, default=ROOT / "md")
+def main(argv=None, prog=None) -> int:
+    """変換器と同じ範囲（forge_tree.scan）を照合する。既定でサブフォルダまで再帰。
+
+    対象外・画像（転記）・MDの無い資料・読めない資料は黙って飛ばさず表示する。
+    1件の失敗で残りを落とさない。終了コード: 0=欠落・余分・失敗なし /
+    1=欠落・余分・MDなし・読めない資料のいずれかあり / 2=使い方・入力の誤り。
+    """
+    ap = argparse.ArgumentParser(prog=prog, description="元XMLを独立に走査して、忠実MDの欠落・余分を数える")
+    ap.add_argument("--src", type=Path, default=ROOT / "sample", help="入力フォルダまたは単一ファイル")
+    ap.add_argument("--md", type=Path, default=ROOT / "md", help="変換結果のフォルダ（構造を保った出力）")
+    ap.add_argument("--no-recursive", action="store_true", help="直下のみ（変換時と同じ指定にすること）")
     ap.add_argument("--json", type=Path, default=None)
     ap.add_argument("--pdf", action="store_true",
                     help="soffice+pdftotext で描画文字と照合（無ければスキップし理由を記録）")
     ap.add_argument("--pdf-timeout", type=int, default=PDF_TIMEOUT_SEC)
-    args = ap.parse_args()
-    results, rc = [], 0
-    for s in sorted(args.src.iterdir()):
-        if s.name.startswith("."):  # AppleDouble (._*) など隠しファイルは対象外
+    args = ap.parse_args(argv)
+    if not args.src.exists():
+        print(f"エラー: 入力がありません: {args.src}", file=sys.stderr)
+        return 2
+    entries = forge_tree.scan(args.src, args.md, recursive=not args.no_recursive)
+    collisions = forge_tree.output_collisions(entries)
+    results, problems, rc = [], [], 0
+    for e in entries:
+        if e.kind != "supported" or e.ext == ".png":
             continue
-        if s.suffix.lower() not in (".docx", ".xlsx", ".pptx"):
-            continue
-        md = args.md / (s.name + ".md")
-        if not md.exists():
-            print(f"MISSING MD: {md}", file=sys.stderr)
+        md = args.md / (e.rel + ".md")
+        if e.rel in collisions:
+            problems.append({"file": e.rel, "status": "collision",
+                             "error": "出力パスが衝突します: " + ", ".join(collisions[e.rel])})
             rc = 1
             continue
-        r = check_one(s, md)
+        if not md.exists():
+            problems.append({"file": e.rel, "status": "missing_md", "error": f"変換MDがありません: {md}"})
+            rc = 1
+            continue
+        try:
+            r = check_one(e.path, md)
+        except Exception as ex:   # 壊れた資料1件で残りの検証を落とさない
+            problems.append({"file": e.rel, "status": "error", "error": f"{type(ex).__name__}: {ex}"})
+            rc = 1
+            continue
+        r["file"] = e.rel
         numbered = r.pop("_numbered")
-        r["pdf"] = pdf_check(s, md, numbered, args.pdf_timeout) if args.pdf else {"status": "not_requested"}
+        r["pdf"] = pdf_check(e.path, md, numbered, args.pdf_timeout) if args.pdf else {"status": "not_requested"}
         results.append(r)
         if r["missing"] or r["residue_chars"] or r["label_misplaced"]:
             rc = 1
@@ -590,12 +615,19 @@ def main() -> int:
         if r["label_misplaced"]:
             print(f"    申告位置に無い採番ラベル: {r['label_misplaced']}")
         _print_pdf(r)
-    print("画像(.png)は転記のため対象外。pptxの読み順の正しさは検証できない。")
+    for p_ in problems:
+        print(f"検証できなかった資料: {p_['file']}: {p_['error']}", file=sys.stderr)
+    pngs = [e.rel for e in entries if e.kind == "supported" and e.ext == ".png"]
+    if pngs:
+        print(f"画像 {len(pngs)}件は転記のため検証対象外: " + ", ".join(pngs))
+    forge_tree.print_skipped(entries)
+    print("pptxの読み順の正しさは検証できない。")
     print("採番ラベルは出所コメントの申告どおりの位置にあるものを余分字から除いている（採番の正しさは --pdf で確認）。")
     if not args.pdf:
         print("PDF照合は未実行（--pdf で実行。soffice と pdftotext が必要）。")
     out = args.json or (args.md / "_fidelity.json")
-    out.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(results + problems, ensure_ascii=False, indent=2), encoding="utf-8")
     return rc
 
 

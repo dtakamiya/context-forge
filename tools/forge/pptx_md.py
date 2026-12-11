@@ -268,7 +268,8 @@ def render_images(pptx: Path, outdir: Path):
     return [q for _, q in sorted(got)], ""
 
 
-# MD からの相対参照。MD は md/ 直下に置かれ、画像は md/slide-images/ に生成される。
+# MD からの相対参照。画像は MD と同じフォルダの slide-images/ に生成される
+# （再帰変換でも資料ごとのフォルダに付くので、別フォルダの同名資料と衝突しない）。
 IMG_REL_DIR = "slide-images"
 
 

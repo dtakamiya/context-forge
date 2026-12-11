@@ -1032,6 +1032,153 @@ def test_xlsx_drawing_text_x14_validation_and_ole():
         assert rep["drawing_text_shapes"]["output"] == 1
 
 
+
+# ---------------------------------------------------------------- CLI・再帰変換
+def _tree(d):
+    """ネスト・同名・対象外・失敗を含む合成ツリー。"""
+    import shutil
+    src = Path(d) / "src"
+    (src / "業務" / "詳細").mkdir(parents=True)
+    (src / "別部署").mkdir()
+    (src / ".git").mkdir()
+    (src / "空").mkdir()
+    shutil.copy(SAMPLE / "numbering.docx", src / "業務" / "要件.docx")
+    shutil.copy(SAMPLE / "requirements.docx", src / "別部署" / "要件.docx")   # 同名・別内容
+    shutil.copy(SAMPLE / "flow-deck.pptx", src / "業務" / "詳細" / "フロー.pptx")
+    shutil.copy(SAMPLE / "requirements.xlsx", src / "台帳.xlsx")
+    shutil.copy(SAMPLE / "flow.png", src / "業務" / "図.png")
+    (src / "壊れた.docx").write_bytes(b"not a zip")
+    (src / "旧版.doc").write_bytes(b"x")
+    (src / "資料.pdf").write_bytes(b"x")
+    (src / "~$要件.docx").write_bytes(b"x")
+    (src / "._台帳.xlsx").write_bytes(b"x")
+    (src / ".git" / "中身.docx").write_bytes(b"x")
+    try:
+        (src / "リンク.docx").symlink_to(src / "台帳.xlsx")
+    except OSError:
+        pass
+    return src
+
+
+def test_cli_recursive_tree_same_name_skips_and_failure():
+    import context_forge
+    import json
+    with tempfile.TemporaryDirectory() as d:
+        src, out = _tree(d), Path(d) / "out"
+        rc = context_forge.main(["convert", "--src", str(src), "--out", str(out), "--no-images"])
+        rep = json.loads((out / "_convert-report.json").read_text(encoding="utf-8"))
+        loss = json.loads((out / "_loss.json").read_text(encoding="utf-8"))
+        a = (out / "業務" / "要件.docx.md").read_text(encoding="utf-8")
+        b = (out / "別部署" / "要件.docx.md").read_text(encoding="utf-8")
+        assert rc == 1 and [f["file"] for f in rep["failed"]] == ["壊れた.docx"]   # 1件失敗でも残りは変換
+        assert a != b and "要件.docx" in a                        # 同名は構造保持で衝突しない
+        assert (out / "業務" / "詳細" / "フロー.pptx.md").exists()
+        assert list((out / "業務" / "詳細" / "media" / "フロー.pptx").glob("*.png"))  # メディアも資料のフォルダへ
+        assert "転記ファイルが無いため未変換" in (out / "業務" / "図.png.md").read_text(encoding="utf-8")
+        reasons = {x["file"]: x["reason"] for x in rep["skipped"]}
+        assert "未対応" in reasons["旧版.doc"] and "未対応" in reasons["資料.pdf"]
+        assert "一時ファイル" in reasons["~$要件.docx"] and "隠し" in reasons["._台帳.xlsx"]
+        assert "隠しフォルダ" in reasons[".git"] and ".git/中身.docx" not in reasons   # 中に入らない
+        assert "空フォルダ" in reasons["空"]
+        if (src / "リンク.docx").is_symlink():
+            assert "シンボリックリンク" in reasons["リンク.docx"]
+        assert "業務/要件.docx" in loss and "別部署/要件.docx" in loss      # 鍵は相対パス
+        # 検証器も同じ範囲: 壊れた1件は MDなしとして報告され、他は欠落0・余分0
+        rc = context_forge.main(["verify", "--src", str(src), "--md", str(out)])
+        res = json.loads((out / "_fidelity.json").read_text(encoding="utf-8"))
+        assert rc == 1
+        assert [r["file"] for r in res if r.get("status")] == ["壊れた.docx"]
+        ok = [r for r in res if not r.get("status")]
+        assert {r["file"] for r in ok} == {"業務/要件.docx", "別部署/要件.docx",
+                                           "業務/詳細/フロー.pptx", "台帳.xlsx"}
+        assert all(r["missing"] == 0 and r["residue_chars"] == 0 for r in ok)
+        # ガイド雛形も正本と同じフォルダへ
+        assert context_forge.main(["guide", "template", "--src", str(src), "--md", str(out)]) == 0
+        guide = out / "業務" / "詳細" / "フロー.pptx.guide.md"
+        assert guide.exists() and context_forge.main(["guide", "verify", str(guide)]) == 0
+
+
+def test_cli_out_inside_src_and_bad_roots_and_no_recursive():
+    import forge_md
+    import json
+    import shutil
+    with tempfile.TemporaryDirectory() as d:
+        src = Path(d) / "src"
+        (src / "子").mkdir(parents=True)
+        shutil.copy(SAMPLE / "numbering.docx", src / "子" / "a.docx")
+        out = src / "変換結果"
+        for _ in range(2):   # 2回目も自分の出力を食わない
+            assert forge_md.main(["--src", str(src), "--out", str(out)]) == 0
+        rep = json.loads((out / "_convert-report.json").read_text(encoding="utf-8"))
+        assert rep["converted"] == ["子/a.docx"]
+        assert rep["skipped"] == [{"file": "変換結果", "reason": "出力フォルダ自体（再帰から除外）"}]
+        assert forge_md.main(["--src", str(src), "--out", str(src)]) == 2
+        assert forge_md.main(["--src", str(src / "子"), "--out", str(src)]) == 2   # 入力が出力の中
+        assert forge_md.main(["--src", str(Path(d) / "無い"), "--out", str(Path(d) / "o")]) == 2
+        flat = Path(d) / "flat"
+        assert forge_md.main(["--src", str(src), "--out", str(flat), "--no-recursive"]) == 0
+        rep = json.loads((flat / "_convert-report.json").read_text(encoding="utf-8"))
+        assert rep["converted"] == [] and any("--no-recursive" in x["reason"] for x in rep["skipped"])
+
+
+def test_cli_case_collision_slide_stem_and_fail_fast():
+    import forge_md
+    import json
+    import shutil
+    with tempfile.TemporaryDirectory() as d:
+        src, out = Path(d) / "src", Path(d) / "out"
+        src.mkdir()
+        shutil.copy(SAMPLE / "numbering.docx", src / "A.docx")
+        shutil.copy(SAMPLE / "requirements.docx", src / "a.docx")
+        if len(list(src.iterdir())) == 2:   # 大文字小文字を区別しないFSでは同居できない
+            assert forge_md.main(["--src", str(src), "--out", str(out)]) == 1
+            rep = json.loads((out / "_convert-report.json").read_text(encoding="utf-8"))
+            assert {f["file"] for f in rep["failed"]} == {"A.docx", "a.docx"} and not list(out.glob("*.md"))
+    with tempfile.TemporaryDirectory() as d:
+        src, out = Path(d) / "src", Path(d) / "out"
+        src.mkdir()
+        shutil.copy(SAMPLE / "flow-deck.pptx", src / "flow.pptx")
+        shutil.copy(SAMPLE / "flow-deck.pptx", src / "flow.PPTX")
+        if len(list(src.iterdir())) == 2:
+            # 出力MD名自体が大文字小文字だけ違うので衝突として両方止まる（画像の上書きも起きない）
+            assert forge_md.main(["--src", str(src), "--out", str(out)]) == 1
+    with tempfile.TemporaryDirectory() as d:
+        src, out = Path(d) / "src", Path(d) / "out"
+        src.mkdir()
+        (src / "0壊れた.docx").write_bytes(b"x")
+        shutil.copy(SAMPLE / "numbering.docx", src / "z.docx")
+        assert forge_md.main(["--src", str(src), "--out", str(out), "--fail-fast"]) == 1
+        rep = json.loads((out / "_convert-report.json").read_text(encoding="utf-8"))
+        assert rep["not_attempted"] == ["z.docx"] and rep["converted"] == []
+
+
+def test_cli_single_file_transcript_and_usage():
+    import context_forge
+    import forge_md
+    import shutil
+    assert context_forge.main(["--help"]) == 0 and context_forge.main(["bogus"]) == 2
+    assert context_forge.main([]) == 2
+    with tempfile.TemporaryDirectory() as d:
+        out = Path(d) / "out"
+        assert forge_md.main(["--src", str(SAMPLE / "numbering.docx"), "--out", str(out)]) == 0
+        assert (out / "numbering.docx.md").exists()
+        src = Path(d) / "src"
+        src.mkdir()
+        shutil.copy(SAMPLE / "flow.png", src / "図1.png")
+        shutil.copy(SAMPLE / "flow.png", src / "図2.png")
+        tr = Path(d) / "t.md"
+        tr.write_text("転記本文", encoding="utf-8")
+        # 共有の転記を複数の画像に黙って当てない
+        assert forge_md.main(["--src", str(src), "--out", str(out), "--transcript", str(tr)]) == 2
+        (src / "図1.png.transcript.md").write_text("図1の転記", encoding="utf-8")
+        assert forge_md.main(["--src", str(src), "--out", str(out)]) == 0
+        assert "図1の転記" in (out / "図1.png.md").read_text(encoding="utf-8")
+        assert "未変換" in (out / "図2.png.md").read_text(encoding="utf-8")
+        (out / "図2.png.transcript.md").write_text("図2の転記（出力側）", encoding="utf-8")
+        assert forge_md.main(["--src", str(src), "--out", str(out)]) == 0
+        assert "図2の転記" in (out / "図2.png.md").read_text(encoding="utf-8")
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:

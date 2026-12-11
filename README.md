@@ -8,18 +8,77 @@
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-.venv/bin/python tools/make_sample.py          # 既存サンプル再生成（任意。要CJKフォント。生成済みを同梱）
+
+# 資料フォルダを変換する（サブフォルダまで再帰し、フォルダ構造を保って出力）
+./context-forge convert --src <資料フォルダ> --out <出力フォルダ>
+./context-forge verify  --src <資料フォルダ> --md <出力フォルダ>          # 欠落・余分の独立検証
+./context-forge verify  --src <資料フォルダ> --md <出力フォルダ> --pdf    # さらに描画文字と照合
+./context-forge guide template --src <資料フォルダ> --md <出力フォルダ>   # 読みガイド雛形（既存は上書きしない）
+./context-forge guide verify <出力>/<相対パス>.pptx.guide.md               # 図形id引用の検証
+./context-forge <コマンド> --help
+
+# 同梱サンプル（--src/--out 省略時の既定は sample/ -> md/）
+./context-forge convert            # md/<資料名>.md と md/_loss.json・_convert-report.json
+./context-forge convert --no-images # スライド画像化をしない（既定は画像化。soffice + pdftoppm が無ければ理由つきでスキップ）
+./context-forge verify
+.venv/bin/python tests/test_forge.py
+
+# サンプル再生成（任意。生成済みを同梱）
+.venv/bin/python tools/make_sample.py          # 要CJKフォント
 .venv/bin/python tools/make_sample_pptx.py     # 意地悪PPT -> sample/flow-deck.pptx
 .venv/bin/python tools/make_sample_xlsx_quirks.py  # 意地悪xlsx -> sample/loan-ledger.xlsx
 .venv/bin/python tools/make_sample_docx_numbering.py  # 採番・コメントの意地悪docx（手組みXML）-> sample/numbering.docx
-.venv/bin/python tools/forge_md.py             # sample/ -> md/<資料名>.md と md/_loss.json（喪失レポート）
-.venv/bin/python tools/forge_md.py --no-images # スライド画像化をしない（既定は画像化する。soffice + pdftoppm が無ければ理由つきでスキップ）
-.venv/bin/python tools/forge_guide.py template # 読みガイド雛形（既存は上書きしない）
-.venv/bin/python tools/forge_guide.py verify md/flow-deck.pptx.guide.md  # 図形id引用の検証
-.venv/bin/python tools/verify_fidelity.py      # 忠実度の数値（欠落・カバレッジ・余分）
-.venv/bin/python tools/verify_fidelity.py --pdf  # さらに PDF 照合（soffice + pdftotext が必要。無ければ理由つきでスキップ）
-.venv/bin/python tests/test_forge.py
 ```
+
+`./context-forge` はリポジトリの `.venv` があればそれを使う。実体の
+`tools/forge_md.py` / `verify_fidelity.py` / `forge_guide.py` の直接実行も今までどおり同じ
+（以下、旧表記で書かれた節も同じコマンドを指す）。
+
+## CLI: 再帰変換・対象外・失敗（2026-12-12）
+
+- **再帰と構造保持**: `--src` はフォルダ（既定でサブフォルダまで再帰）か単一ファイル。
+  出力は `<出力>/<相対パス>.md` で、スライド画像（`slide-images/`）・抽出メディア
+  （`media/<資料名>/`）・読みガイドも資料ごとのフォルダに付く。別フォルダの同名資料は
+  衝突しない。直下のみは `--no-recursive`（検証・ガイドでも同じ指定に揃える）。
+  検証器も同じ走査（`tools/forge_tree.py`）を使うので、変換した範囲と検証する範囲は
+  ずれない（抽出経路の独立性はそのまま）。`_loss.json` の鍵と `_fidelity.json` の
+  `file` は相対パス（直下の資料は従来どおりの名前）。
+- **対象外は明示**: 未対応形式（`.doc`/`.xls`/`.ppt`/`.pdf`/`.jpg` 等。対応は
+  `.docx`/`.xlsx`/`.pptx`/`.png`）、隠しファイル・隠しフォルダ（中に入らない）、
+  `~$` 一時ファイル、シンボリックリンク（循環・範囲外参照を避けるため辿らない）、
+  転記ファイル、空フォルダを、理由つきで表示し `<出力>/_convert-report.json` に残す。
+- **失敗しても続行**: 壊れたファイル等は1件の失敗として記録し、残りを変換して
+  終了コード1（`--fail-fast` で最初の失敗で止め、未処理分もレポートに残す）。
+  大文字小文字・Unicode正規化だけ違う名前は出力衝突として両方を失敗に数える
+  （黙って上書きしない）。終了コードは全コマンド共通で
+  0=成功 / 1=失敗・不備あり（残りは処理済み） / 2=使い方・入力の誤り。対象外だけでは失敗にしない。
+- **出力先の安全**: 入力の中に出力フォルダがある場合はそのサブツリーを除外する
+  （再実行しても自分の出力を食わない）。出力=入力、入力が出力の中、はエラー（2）。
+  再変換は消えた資料の古い出力・古いスライド画像を掃除しない（ガイド・転記を消さない
+  ため。作り直しは出力先を空にする）。
+- **単独画像の転記**: 画像ごとに、出力側の `<相対パス>.transcript.md`（無ければ
+  資料の隣の `<資料名>.transcript.md`）を取り込む。無ければ未変換と明記する。
+- **既定挙動の変更と移行**: (1) 直下のみ → 再帰が既定になった（従来の範囲は
+  `--no-recursive`。直下だけのフォルダでは出力は不変）。(2) 対象外・失敗が表示と
+  `_convert-report.json` に出るようになり、失敗時は終了コード1（従来は例外で全体が
+  落ちていた）。(3) `--transcript` の既定値（サンプルの転記を全ての png に当てる）を
+  廃止した。無関係な画像にサンプルの転記が付きうるためで、サンプルの転記は
+  `sample/flow.png.transcript.md` に置いた（`--transcript` 明示は転記の無い png が
+  1件のときだけ）。同梱 `md/` の差分は転記ファイル名の出所コメントと
+  `_convert-report.json` の追加のみで、変換内容・欠落0・余分0は不変。
+- 実走確認（2026-12-12）: ネスト・別フォルダの同名 docx/pptx・対象外・壊れたファイル・
+  隠し/一時/リンク/空フォルダを含む合成ツリーをテストに追加し、スライド画像つきの
+  実走でも同名 pptx が各フォルダに画像6枚ずつ生成され、検証は壊れた1件を報告しつつ
+  他は欠落0・余分0。実物6件＋11件も再実行して全件欠落0・余分0（`--no-images`）。
+
+### Claude Code スキル
+
+`skills/context-forge/SKILL.md` に、資料フォルダを渡されたエージェントが
+変換 → 検証 → 喪失レポート確認 → 読みガイド/転記が要る箇所の判断 → 報告、まで
+進める手順を置いた（忠実原則と実資料の扱い注意を含む）。リポジトリ内に置くだけで
+グローバル設定へは入れていない。使うときは `skills/context-forge/` を
+プロジェクトの `.claude/skills/` か `~/.claude/skills/` へコピーし、
+リポジトリの場所が分かるようにする（スキル内の `$CF`）。
 
 `make_sample.py` を再実行すると docx/xlsx が上書きされる（内容は同じだが中身のタイムスタンプが変わる）。
 
@@ -27,11 +86,14 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 | パス | 役割 |
 |---|---|
+| `context-forge`, `tools/context_forge.py` | 統一入口（convert / verify / guide への振り分けのみ） |
+| `tools/forge_tree.py` | 対象ファイルの列挙（再帰・対象外の理由・出力衝突）。変換器・検証器・ガイドで共有 |
+| `skills/context-forge/` | Claude Code スキル（エージェント向け手順。グローバル設定へは未投入） |
 | `tools/forge_md.py`, `tools/forge/` | 忠実MD化（docx_md / docx_numbering / xlsx_md / xlsx_xml / pptx_md / pptx_model / pptx_geom / pptx_media / embedded / markup）と喪失レポート（loss） |
 | `tools/forge_guide.py`, `docs/reading-guide.md` | 読みガイド雛形・図形id引用検証と、ガイド/画像転記の手順 |
 | `tools/verify_fidelity.py` | 元XMLを独立に走査する忠実度検証と PDF 照合（`--pdf`） |
 | `tools/make_sample*.py`, `sample/` | 架空サンプルと生成スクリプト（docx・pptx・xlsx の意地悪サンプルを含む） |
-| `md/` | 変換結果一式（`_fidelity.json` は検証結果、`_loss.json` は喪失レポート） |
+| `md/` | 変換結果一式（`_fidelity.json` は検証結果、`_loss.json` は喪失レポート、`_convert-report.json` は変換/対象外/失敗の記録） |
 | `tests/test_forge.py` | 変換器・検証器のテスト（検証器が欠落/無印の追加を検出できることも確認） |
 | `legacy/structured-prototype/` | 旧・構造化試作（下記） |
 

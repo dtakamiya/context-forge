@@ -71,7 +71,9 @@ POI は legal/LICENSE（Apache License 2.0、https://github.com/apache/poi/blob/
   軸目盛り・データラベルの描画文字列、色・配置は出さない（喪失レポートの method に記載）。
   ChartEx の Fallback プレビュー画像は互換用コピーとして画像数に数えない。
 - **OLE**: 自治体フロー図に think-cell の隠し OLE（スライド1＋マスタ1）、POI に docx 1・xlsx 2。
-  progId・パーツ・バイト数・ハッシュだけ記録し、中身は未転記として喪失に数える。
+  スライド/文書/シート上のものは progId・パーツ・バイト数・ハッシュだけをMDに記録し、
+  マスタ上の分は喪失レポートの件数（`master_layout_ole_objects`）のみでMDには出ない。
+  中身はいずれも未転記として喪失に数える。
   pptx の OLE は `graphicFrame > mc:AlternateContent > p:oleObj` にあり、旧変換器は
   「表以外のフレーム。内容は未取得」としか書けなかった。xlsx の oleObject は喪失項目自体が無かった。
 

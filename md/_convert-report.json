@@ -1,0 +1,23 @@
+{
+  "recursive": true,
+  "converted": [
+    "flow-deck.pptx",
+    "flow.png",
+    "loan-ledger.xlsx",
+    "numbering.docx",
+    "requirements.docx",
+    "requirements.xlsx"
+  ],
+  "skipped": [
+    {
+      "file": "_ground-truth.json",
+      "reason": "未対応の形式（.json。対応は .docx/.xlsx/.pptx/.png）"
+    },
+    {
+      "file": "flow.png.transcript.md",
+      "reason": "画像転記ファイル（変換の添え物）"
+    }
+  ],
+  "failed": [],
+  "not_attempted": []
+}

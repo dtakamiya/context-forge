@@ -1,0 +1,9 @@
+#!/bin/sh
+# context-forge の入口（実体は tools/context_forge.py）。
+# リポジトリの .venv があればそれを使い、無ければ python3 を使う。
+set -eu
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if [ -x "$here/.venv/bin/python" ]; then
+  exec "$here/.venv/bin/python" "$here/tools/context_forge.py" "$@"
+fi
+exec python3 "$here/tools/context_forge.py" "$@"

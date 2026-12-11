@@ -1,11 +1,26 @@
 #!/usr/bin/env python3
-"""忠実MD化: docx / xlsx / pptx / 画像転記 -> md/ 配下に資料1つ=MD1つ。
+"""忠実MD化: docx / xlsx / pptx / 画像転記 -> 出力先に資料1つ=MD1つ。
 
-使い方: python3 tools/forge_md.py [--src sample] [--out md] [--no-images]
-  スライド画像化は既定で行う（pptx を soffice+pdftoppm で PNG 化。コマンドが無ければ MD に未生成と理由を明記して続行）。
-  --no-images  画像化をしない（--images は互換のため受け付けるが既定と同じ）
-  pptx 内の画像（p:pic）は <out>/media/<資料名>/ に抽出する（同じバイト列は1ファイル）
-喪失レポート: <out>/_loss.json と標準出力の要約（forge/loss.py。MD本文には入れない）
+入口は context-forge convert（tools/context_forge.py）。このスクリプトの直接実行も同じ。
+  python3 tools/forge_md.py [--src sample] [--out md] [--no-recursive] [--no-images]
+
+- --src はフォルダ（既定でサブフォルダまで再帰し、出力はフォルダ構造を保つ。
+  別フォルダの同名ファイルは衝突しない）か単一ファイル。直下のみは --no-recursive。
+- 対象外（未対応形式・隠しファイル・~$ 一時ファイル・シンボリックリンク等）は
+  黙って飛ばさず、理由つきで表示し <out>/_convert-report.json に残す（tools/forge_tree.py）。
+  入力の中に出力フォルダがある場合はそのサブツリーを除外する（自分の出力を食わない）。
+- 1件の失敗（壊れたファイル等）で全体は落とさない。残りを変換し、失敗を報告して
+  終了コード1（--fail-fast で最初の失敗で止める）。対象外だけでは失敗にしない。
+- スライド画像化は既定で行う（pptx を soffice+pdftoppm で PNG 化し、MD と同じフォルダの
+  slide-images/ へ。コマンドが無ければ MD に未生成と理由を明記して続行）。
+  大文字小文字・Unicode正規化だけ違う名前は出力衝突として両方を失敗に数える
+  （スライド画像名の衝突もこれに含まれる。黙って上書きしない）。
+  pptx 内の画像（p:pic）は MD と同じフォルダの media/<資料名>/ に抽出する。
+- 単独の .png は転記ファイル（<out>/<相対パス>.transcript.md、無ければ資料の隣の
+  <資料名>.transcript.md）を取り込む。無ければ未変換と明記する。
+- 喪失レポート: <out>/_loss.json（鍵は相対パス）と標準出力の要約（MD本文には入れない）。
+
+終了コード: 0=対象は全件変換 / 1=変換失敗あり（他は変換済み） / 2=使い方・入力の誤り。
 """
 from __future__ import annotations
 
@@ -15,67 +30,121 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import forge_tree  # noqa: E402
 from forge import docx_md, loss, pptx_md, xlsx_md  # noqa: E402
 from forge.markup import front_matter, note, src  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-CONVERTERS = {".xlsx": xlsx_md.convert}
 
 
-def convert_image(path: Path, transcript: Path) -> str:
-    """画像は既存方式（エージェント視覚読み取りの転記）を入力に受ける。転記は解釈を含みうる。"""
+def convert_image(path: Path, transcript: Path = None) -> str:
+    """画像はエージェント視覚読み取りの転記を入力に受ける。転記は解釈を含みうる。"""
     out = front_matter(path, "image")
-    if transcript.exists():
+    if transcript is not None and transcript.exists():
         out.append(note("以下はエージェントによる視覚読み取りの転記であり、機械抽出ではない。"
                         "忠実度の機械検証の対象外（独立した抽出経路が無い）。"))
         out.append(src(path.name, f"転記ファイル {transcript.name}"))
         out.append(transcript.read_text(encoding="utf-8").rstrip())
     else:
-        out.append(note("転記ファイルが無いため未変換。画像を視覚読み取りして転記ファイルを作ること。"))
+        out.append(note("転記ファイルが無いため未変換。画像を視覚読み取りして、出力先の"
+                        f"「{path.name}.transcript.md」に転記を書き、変換を再実行すること。"))
     return "\n".join(out) + "\n"
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--src", type=Path, default=ROOT / "sample")
-    ap.add_argument("--out", type=Path, default=ROOT / "md")
+
+
+def main(argv=None, prog=None) -> int:
+    ap = argparse.ArgumentParser(prog=prog, description="業務資料（docx/xlsx/pptx/png）を資料のまま Markdown にする")
+    ap.add_argument("--src", type=Path, default=ROOT / "sample", help="入力フォルダまたは単一ファイル")
+    ap.add_argument("--out", type=Path, default=ROOT / "md", help="出力フォルダ（フォルダ構造を保って書く）")
+    ap.add_argument("--no-recursive", action="store_true", help="直下のみ（既定はサブフォルダまで再帰）")
     ap.add_argument("--images", action="store_true", help="互換用（既定で画像化する）")
     ap.add_argument("--no-images", action="store_true", help="スライド画像化をしない")
-    ap.add_argument("--transcript", type=Path,
-                    default=ROOT / "legacy/structured-prototype/work/image-transcript.md")
-    args = ap.parse_args()
+    ap.add_argument("--fail-fast", action="store_true", help="最初の変換失敗で止める（既定は残りを続行）")
+    ap.add_argument("--transcript", type=Path, default=None,
+                    help="単独画像の転記ファイルを明示する（転記の無い png が1件のときだけ）")
+    args = ap.parse_args(argv)
+    if not args.src.exists():
+        print(f"エラー: 入力がありません: {args.src}", file=sys.stderr)
+        return 2
+    err = forge_tree.check_roots(args.src, args.out)
+    if err:
+        print(f"エラー: {err}", file=sys.stderr)
+        return 2
     args.out.mkdir(parents=True, exist_ok=True)
-    n = 0
-    losses = {}
-    for p in sorted(args.src.iterdir()):
-        if p.name.startswith("."):  # AppleDouble (._*) など隠しファイルは対象外
+    entries = forge_tree.scan(args.src, args.out, recursive=not args.no_recursive)
+    collisions = forge_tree.output_collisions(entries)
+
+    def transcript_for(e):
+        for cand in (args.out / (e.rel + forge_tree.TRANSCRIPT_SUFFIX),
+                     e.path.with_name(e.path.name + forge_tree.TRANSCRIPT_SUFFIX)):
+            if cand.is_file():
+                return cand
+        return None
+
+    if args.transcript is not None:
+        bare = [e for e in entries if e.kind == "supported" and e.ext == ".png" and transcript_for(e) is None]
+        if len(bare) != 1:
+            print(f"エラー: --transcript は転記の無い png が1件のときだけ使えます（{len(bare)}件）。"
+                  "画像ごとに <資料名>.transcript.md を置いてください", file=sys.stderr)
+            return 2
+
+    converted, failed, losses = [], [], {}
+    for e in entries:
+        if e.kind != "supported":
             continue
-        ext = p.suffix.lower()
-        stats = None
-        if ext == ".docx":
-            text, stats = docx_md.convert_with_stats(p)
-        elif ext in CONVERTERS:
-            text = CONVERTERS[ext](p)
-        elif ext == ".pptx":
-            text, stats = pptx_md.convert_with_stats(
-                p, None if args.no_images else args.out / pptx_md.IMG_REL_DIR, args.out / "media" / p.name)
-        elif ext == ".png":
-            text = convert_image(p, args.transcript)
-        else:
+        if e.rel in collisions:
+            failed.append({"file": e.rel, "error": "出力パスが衝突します（大文字小文字・Unicode正規化だけ違う名前）: "
+                                                   + ", ".join(collisions[e.rel])})
+            print(f"失敗: {e.rel}: {failed[-1]['error']}", file=sys.stderr)
+            if args.fail_fast:
+                break
             continue
-        dest = args.out / (p.name + ".md")
-        dest.write_text(text, encoding="utf-8")
-        print(f"{p.name} -> {dest}")
-        n += 1
-        items = loss.report(p, stats)
+        dest = args.out / (e.rel + ".md")
+        try:
+            stats = None
+            if e.ext == ".docx":
+                text, stats = docx_md.convert_with_stats(e.path)
+            elif e.ext == ".xlsx":
+                text = xlsx_md.convert(e.path)
+            elif e.ext == ".pptx":
+                text, stats = pptx_md.convert_with_stats(
+                    e.path, None if args.no_images else dest.parent / pptx_md.IMG_REL_DIR,
+                    dest.parent / "media" / e.path.name)
+            else:   # .png
+                text = convert_image(e.path, transcript_for(e) or args.transcript)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(text, encoding="utf-8")
+            items = loss.report(e.path, stats)
+        except Exception as ex:   # 壊れた資料1件で残りを落とさない。理由は報告に残す
+            failed.append({"file": e.rel, "error": f"{type(ex).__name__}: {ex}"})
+            print(f"失敗: {e.rel}: {failed[-1]['error']}", file=sys.stderr)
+            if args.fail_fast:
+                break
+            continue
+        print(f"{e.rel} -> {dest}")
+        converted.append(e.rel)
         if items is not None:
-            losses[p.name] = items
-    print(f"{n} files")
+            losses[e.rel] = items
+
+    forge_tree.print_skipped(entries)
+    skipped = [{"file": e.rel, "reason": e.reason} for e in entries if e.kind == "skipped"]
+    done = set(converted) | {f["file"] for f in failed}
+    not_attempted = [e.rel for e in entries if e.kind == "supported" and e.rel not in done]
+    (args.out / "_convert-report.json").write_text(json.dumps(
+        {"recursive": not args.no_recursive,   # 入力の絶対パスは書かない（個人のパスを成果物に残さない）
+         "converted": converted, "skipped": skipped, "failed": failed,
+         "not_attempted": not_attempted},
+        ensure_ascii=False, indent=2), encoding="utf-8")
     (args.out / "_loss.json").write_text(json.dumps(losses, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"変換 {len(converted)}件 / 対象外 {len(skipped)}件 / 失敗 {len(failed)}件"
+          f"（記録: {args.out / '_convert-report.json'}）")
     print(f"喪失レポート（数えた範囲。0 は『数えた範囲では無い』の意味）-> {args.out / '_loss.json'}")
     for name, items in losses.items():
         print("  " + loss.summary_line(name, items))
-    return 0
+    if failed:
+        print("失敗した資料は変換できていない（上の「失敗:」と _convert-report.json を確認）。", file=sys.stderr)
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

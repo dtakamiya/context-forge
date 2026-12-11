@@ -7,9 +7,12 @@
 ## 準備
 
 ```bash
-python3 tools/forge_md.py            # 正本MD＋スライド画像（既定）＋画像抽出＋喪失レポート
-python3 tools/forge_guide.py template   # ガイド雛形。既にあるガイドは上書きしない
+./context-forge convert --src <資料フォルダ> --out <出力>   # 正本MD＋スライド画像（既定）＋画像抽出＋喪失レポート
+./context-forge guide template --src <資料フォルダ> --md <出力>   # ガイド雛形。既にあるガイドは上書きしない
 ```
+
+再帰変換では、正本・ガイド・スライド画像・抽出メディアは資料ごとのフォルダ
+（`<出力>/<相対パスのフォルダ>/`）に付く。以下の `md/<資料名>` は直下の場合の表記。
 
 スライド画像が未生成（soffice が無い等）のスライドは、雛形にその旨が出る。
 画像なしで読み順や矢印の意味を書かない。「画像が無いため未記入」と残すか、
@@ -47,7 +50,7 @@ python3 tools/forge_guide.py template   # ガイド雛形。既にあるガイ�
 ## 検証（機械的下限）
 
 ```bash
-python3 tools/forge_guide.py verify md/<資料名>.pptx.guide.md
+./context-forge guide verify <出力>/<相対パス>.pptx.guide.md
 ```
 
 エージェント欄の引用 `[スライドN 図形id=X]` が正本の出所コメントに実在するかと、
@@ -65,7 +68,7 @@ python3 tools/forge_guide.py verify md/<資料名>.pptx.guide.md
   文字の無い画像（アイコン等）は「文字なし」と書く（空ファイルは転記済みに数えない）。
 - 転記は正本MDに取り込まれない。正本には転記の有無と相対パスだけが出る
   （転記は解釈を含みうるため、正本の欠落0・余分0を壊さない）。
-  転記を書いたら `forge_md.py` を再実行すると、喪失レポートの `image_transcripts` に反映される。
+  転記を書いたら `convert` を再実行すると、喪失レポートの `image_transcripts` に反映される。
 - 外部リンク画像はファイルに無いので抽出・転記の対象外（正本にその旨が出る）。
 - SVG（asvg:svgBlip）も同じ置き場に抽出される。正本の「SVG内<text>要素=N」は件数だけで
   本文ではないので、文字は画像として見て転記する（<text> が0件でも輪郭化された文字が
