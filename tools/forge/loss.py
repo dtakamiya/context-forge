@@ -1,0 +1,208 @@
+"""喪失レポート（最小版）: MDに写せなかった・写しきれていないものを XML から機械的に数える。
+
+`md/_loss.json` と標準出力に出す（変換MD本文には入れない）。各項目は {count, method}。
+喪失ゼロは「何も失っていない」ではなく「数えた範囲では無い」という意味（DESIGN.md「喪失レポート」）。
+mc:Fallback（mc:Choice と同内容の互換用コピー）内は数えない。
+"""
+from __future__ import annotations
+
+import re
+import zipfile
+from collections import Counter
+from pathlib import Path
+from typing import Dict, Optional
+
+from lxml import etree
+
+W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+A = "http://schemas.openxmlformats.org/drawingml/2006/main"
+P = "http://schemas.openxmlformats.org/presentationml/2006/main"
+S = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+MC = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+V = "urn:schemas-microsoft-com:vml"
+O = "urn:schemas-microsoft-com:office:office"
+WP15 = "http://schemas.microsoft.com/office/word/2012/wordprocessingDrawing"
+XDR = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
+URI_CHART = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+URI_DGM = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+DOCX_STORY = re.compile(r"word/(document|header\d*|footer\d*|footnotes|endnotes|comments)\.xml$")
+
+
+def _item(count: int, method: str, **extra) -> dict:
+    return {"count": count, "method": method, **extra}
+
+
+def _no_fb(els):
+    fb = f"{{{MC}}}Fallback"
+    return [e for e in els if not any(a.tag == fb for a in e.iterancestors())]
+
+
+def _count(roots, xpath_tag: str) -> int:
+    return sum(len(_no_fb(list(r.iter(xpath_tag)))) for r in roots)
+
+
+def _graphic_uris(roots) -> Counter:
+    c = Counter()
+    for r in roots:
+        for gd in _no_fb(list(r.iter(f"{{{A}}}graphicData"))):
+            c[gd.get("uri", "")] += 1
+    return c
+
+
+def _media(z, prefix: str) -> int:
+    return sum(1 for n in z.namelist() if n.startswith(prefix) and not n.endswith("/"))
+
+
+# ------------------------------------------------------------------ docx
+def _fields_without_result(roots) -> Counter:
+    """結果テキストの無いフィールドを命令の種類別に数える。"""
+    out = Counter()
+    for r in roots:
+        stack = []
+        for el in _no_fb(list(r.iter(f"{{{W}}}fldChar", f"{{{W}}}instrText", f"{{{W}}}t", f"{{{W}}}fldSimple"))):
+            tag = el.tag.split("}")[1]
+            if tag == "fldSimple":
+                if not any((t.text or "").strip() for t in el.iter(f"{{{W}}}t")):
+                    out[((el.get(f"{{{W}}}instr") or "").split() or ["?"])[0]] += 1
+            elif tag == "fldChar":
+                kind = el.get(f"{{{W}}}fldCharType")
+                if kind == "begin":
+                    stack.append({"instr": "", "sep": False, "text": False})
+                elif kind == "separate" and stack:
+                    stack[-1]["sep"] = True
+                elif kind == "end" and stack:
+                    f = stack.pop()
+                    if not f["text"]:
+                        out[(f["instr"].split() or ["?"])[0]] += 1
+            elif tag == "instrText" and stack:
+                stack[-1]["instr"] += el.text or ""
+            elif tag == "t" and (el.text or "").strip():
+                for f in stack:
+                    if f["sep"]:
+                        f["text"] = True
+    return out
+
+
+def docx(path: Path, stats) -> Dict[str, dict]:
+    z = zipfile.ZipFile(path)
+    roots = [etree.fromstring(z.read(n)) for n in sorted(z.namelist()) if DOCX_STORY.match(n)]
+    uris = _graphic_uris(roots)
+    fields = _fields_without_result(roots)
+    unsup = Counter(u.split(" @ ")[0] for u in stats.unsupported)
+    return {
+        "images": _item(_count(roots, f"{{{A}}}blip") + _count(roots, f"{{{V}}}imagedata"),
+                        "本文・ヘッダ/フッタ・脚注・コメント内の a:blip と v:imagedata の数（画像内の文字は出力されない。"
+                        "代替テキストも現状は出していない）"),
+        "media_files": _item(_media(z, "word/media/"), "word/media/ 配下のファイル数"),
+        "charts": _item(uris[URI_CHART], "graphicData uri=chart の数（グラフ内の文字・数値は出力されない）"),
+        "smartart": _item(uris[URI_DGM], "graphicData uri=diagram の数（SmartArt 内の文字は出力されない）"),
+        "ole_objects": _item(_count(roots, f"{{{O}}}OLEObject"), "o:OLEObject の数"),
+        "video": _item(_count(roots, f"{{{WP15}}}webVideoPr") + _count(roots, f"{{{A}}}videoFile"),
+                       "wp15:webVideoPr（オンラインビデオ）と a:videoFile の数"),
+        "unsupported_numbering": _item(sum(unsup.values()), "変換器が採番ラベルを再現できなかった段落数（書式別内訳あり。"
+                                       "MD に変換器注記あり）", by_format=dict(unsup)),
+        "fields_without_result": _item(sum(fields.values()), "結果テキストの無いフィールド（fldChar begin〜end で separate 後に"
+                                       "文字が無いもの、文字の無い fldSimple）。命令の種類別内訳あり", by_type=dict(fields)),
+        "unanchored_comments": _item(len(stats.comments_unanchored), "本文中に commentReference も commentRangeStart も"
+                                     "無く、末尾『アンカー不明』に置いたコメント数", ids=stats.comments_unanchored),
+    }
+
+
+# ------------------------------------------------------------------ pptx
+def pptx(path: Path) -> Dict[str, dict]:
+    z = zipfile.ZipFile(path)
+    names = z.namelist()
+    slides = [etree.fromstring(z.read(n)) for n in names if re.match(r"ppt/slides/slide\d+\.xml$", n)]
+    masters = [etree.fromstring(z.read(n)) for n in names
+               if re.match(r"ppt/(slideMasters/slideMaster|slideLayouts/slideLayout)\d+\.xml$", n)]
+    uris = _graphic_uris(slides)
+    both = half = none = 0
+    for cx in _no_fb([c for s in slides for c in s.iter(f"{{{P}}}cxnSp")]):
+        ends = sum(1 for t in ("stCxn", "endCxn") if cx.find(f".//{{{A}}}{t}") is not None)
+        both, half, none = both + (ends == 2), half + (ends == 1), none + (ends == 0)
+    master_text = 0
+    for m in masters:
+        for sp in m.iter(f"{{{P}}}sp"):
+            if sp.find(f".//{{{P}}}ph") is None and any((t.text or "").strip() for t in sp.iter(f"{{{A}}}t")):
+                master_text += 1
+    return {
+        "images": _item(_count(slides, f"{{{P}}}pic"), "スライド上の p:pic の数（画像内の文字は出力されない）"),
+        "media_files": _item(_media(z, "ppt/media/"), "ppt/media/ 配下のファイル数"),
+        "connectors_unconnected": _item(none, "p:cxnSp のうち stCxn も endCxn も無いもの（接続先が不明）"),
+        "connectors_half_connected": _item(half, "p:cxnSp のうち片端だけ接続のもの"),
+        "connectors_connected": _item(both, "参考: 両端接続の p:cxnSp（喪失ではない）"),
+        "charts": _item(uris[URI_CHART], "graphicData uri=chart の数"),
+        "smartart": _item(uris[URI_DGM], "graphicData uri=diagram の数（検証器は SmartArt の文字を欠落として数える）"),
+        "ole_objects": _item(_count(slides, f"{{{P}}}oleObj"), "p:oleObj の数"),
+        "video_audio": _item(_count(slides, f"{{{A}}}videoFile") + _count(slides, f"{{{A}}}audioFile"),
+                             "a:videoFile と a:audioFile の数"),
+        "master_layout_text_shapes": _item(master_text, "スライドマスタ/レイアウト上の、プレースホルダでない文字入り図形の数"
+                                           "（描画には出るがMDには出ない）"),
+    }
+
+
+# ------------------------------------------------------------------ xlsx
+def _solid_xf(z) -> set:
+    """背景が solid 塗りになるセル書式(cellXfs)の番号。"""
+    if "xl/styles.xml" not in z.namelist():
+        return set()
+    st = etree.fromstring(z.read("xl/styles.xml"))
+    fills = st.find(f"{{{S}}}fills")
+    solid = set()
+    if fills is not None:
+        for i, f in enumerate(fills.findall(f"{{{S}}}fill")):
+            pf = f.find(f"{{{S}}}patternFill")
+            if pf is not None and pf.get("patternType") == "solid":
+                solid.add(i)
+    xfs = st.find(f"{{{S}}}cellXfs")
+    if xfs is None:
+        return set()
+    return {i for i, xf in enumerate(xfs.findall(f"{{{S}}}xf")) if int(xf.get("fillId", "0")) in solid}
+
+
+def xlsx(path: Path) -> Dict[str, dict]:
+    z = zipfile.ZipFile(path)
+    names = z.namelist()
+    sheets = [etree.fromstring(z.read(n)) for n in names if re.match(r"xl/worksheets/sheet\d+\.xml$", n)]
+    drawings = [etree.fromstring(z.read(n)) for n in names if re.match(r"xl/drawings/drawing\d+\.xml$", n)]
+    solid = _solid_xf(z)
+    empty_fill = 0
+    for sh in sheets:
+        for c in sh.iter(f"{{{S}}}c"):
+            if c.get("s") and int(c.get("s")) in solid and c.find(f"{{{S}}}v") is None \
+                    and c.find(f"{{{S}}}is") is None and c.find(f"{{{S}}}f") is None:
+                empty_fill += 1
+    dv = [d for sh in sheets for d in sh.iter(f"{{{S}}}dataValidation")]
+    wb = etree.fromstring(z.read("xl/workbook.xml"))
+    print_titles = [d for d in wb.iter(f"{{{S}}}definedName") if d.get("name") == "_xlnm.Print_Titles"]
+    shape_text = sum(1 for d in drawings for sp in d.iter(f"{{{XDR}}}sp")
+                     if any((t.text or "").strip() for t in sp.iter(f"{{{A}}}t")))
+    return {
+        "images": _item(_count(drawings, f"{{{XDR}}}pic"), "描画パーツ上の xdr:pic の数（画像は出力されない）"),
+        "media_files": _item(_media(z, "xl/media/"), "xl/media/ 配下のファイル数"),
+        "charts": _item(_graphic_uris(drawings)[URI_CHART], "描画パーツ上の graphicData uri=chart の数"),
+        "drawing_text_shapes": _item(shape_text, "描画パーツ上の文字入り図形 xdr:sp の数（図形内の文字は出力されない）"),
+        "empty_filled_cells": _item(empty_fill, "値・数式の無いセルのうち solid 塗りの書式を持つもの"
+                                    "（変換器は値のある行だけ出すため塗りが消える）"),
+        "data_validations": _item(len(dv), "dataValidation 要素の数（選択肢リスト等は出力されない）",
+                                  list_type=sum(1 for d in dv if d.get("type") == "list")),
+        "conditional_formats": _item(sum(len(list(sh.iter(f"{{{S}}}conditionalFormatting"))) for sh in sheets),
+                                     "conditionalFormatting 要素の数（条件付き書式の見た目は出力されない）"),
+        "print_titles": _item(len(print_titles), "定義名 _xlnm.Print_Titles の数（印刷タイトル行/列）"),
+    }
+
+
+def report(path: Path, docx_stats=None) -> Optional[Dict[str, dict]]:
+    ext = path.suffix.lower()
+    if ext == ".docx":
+        return docx(path, docx_stats)
+    if ext == ".pptx":
+        return pptx(path)
+    if ext == ".xlsx":
+        return xlsx(path)
+    return None
+
+
+def summary_line(name: str, items: Dict[str, dict]) -> str:
+    nz = [f"{k}={v['count']}" for k, v in items.items() if v["count"] and k != "connectors_connected"]
+    return f"{name}: " + (", ".join(nz) if nz else "数えた範囲では喪失なし")

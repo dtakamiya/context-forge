@@ -254,6 +254,305 @@ def test_docx_textbox_in_header_not_duplicated():
     assert r["missing"] == 0 and r["residue_chars"] == 0, r
 
 
+# ---------------------------------------------------------------- docx 自動採番（sample/numbering.docx は手組みXML）
+NUM_DOCX = SAMPLE / "numbering.docx"
+
+
+def _num_md():
+    return docx_md.convert(NUM_DOCX)
+
+
+def test_docx_numbering_multilevel_headings_keep_marks_and_label():
+    md = _num_md()
+    assert '<!-- src: numbering.docx | 段落2 | num="1." numId=1 ilvl=0 @L1 -->\n# 1. 概要' in md  # pStyle 紐付け
+    assert "\n## 1.1 目的\n" in md and "\n## 1.2 範囲\n" in md
+    assert "\n# 2. 業務ルール\n" in md
+    assert "\n## 2.1 貸出ルール\n" in md          # 上位が進んだら下位はリセット
+
+
+def test_docx_numbering_style_inherited_and_lvlrestart():
+    md = _num_md()
+    assert "\n(1) 申請者が架空備品を申請する\n" in md     # basedOn で継承した numPr
+    assert "\nア 部門長が承認する\n" in md and "\nイ 総務が確認する\n" in md   # ilvl だけ直接指定
+    assert "\n(2) 申請者が返却する\n" in md
+    assert "\nウ 総務が返却を記録する\n" in md          # lvlRestart=0: 上位が進んでもリセットしない
+    assert "\nこの段落は番号なし（numId=0 でスタイルの採番を解除）\n" in md
+
+
+def test_docx_numbering_restart_override_and_shared_counter():
+    md = _num_md()
+    assert "\n(1) 貸出は1回5点まで\n" in md              # startOverride で振り直し
+    assert "\n① 例外は部門長の承認で10点まで\n" in md
+    assert "\n(2) 延長は1回まで\n" in md                 # 同じ abstractNum の別 num はカウンタを引き継ぐ
+    assert "| 手順 | (3) 申請<br>(4) 承認 |" in md        # 表セル内も本文と同じカウンタ列
+    assert "@L3C2P1 ; " in md and "@L3C2P2" in md
+
+
+def test_docx_numbering_bullets_keep_dash_and_glyph_in_src():
+    md = _num_md()
+    assert 'bullet="\\uf06c" numId=4 ilvl=0 @L1 -->\n- 備品は丁寧に扱う' in md
+    assert 'bullet="\\u30fb" numId=4 ilvl=1 @L1 -->\n- 破損時は総務へ連絡する' in md
+
+
+def test_docx_numbering_unsupported_format_is_noted_and_counted():
+    from forge import loss
+    md, stats = docx_md.convert_with_stats(NUM_DOCX)
+    n_notes = md.count("採番ラベル未再現: 書式 ganada は未対応")
+    assert n_notes == 1 and "num?=ganada" in md
+    rep = loss.report(NUM_DOCX, stats)
+    assert rep["unsupported_numbering"]["count"] == n_notes
+    assert rep["unsupported_numbering"]["by_format"] == {"ganada": 1}
+
+
+def test_numbering_formats():
+    from forge.docx_numbering import FORMATTERS as F
+    assert [F["upperLetter"](n) for n in (1, 26, 27)] == ["A", "Z", "AA"]
+    assert F["lowerRoman"](14) == "xiv" and F["decimalFullWidth"](12) == "１２"
+    assert F["decimalEnclosedCircle"](20) == "⑳" and F["decimalEnclosedCircle"](21) is None
+    assert F["aiueo"](1) == "ｱ" and F["aiueoFullWidth"](46) == "ン" and F["aiueoFullWidth"](47) is None
+    assert F["japaneseCounting"](21) == "二十一" and F["decimalZero"](3) == "03"
+
+
+def _num_defs(lvls_xml, num_xml='<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'):
+    from forge import docx_numbering as dn
+    ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+    x = f'<w:numbering {ns}><w:abstractNum w:abstractNumId="0">{lvls_xml}</w:abstractNum>{num_xml}</w:numbering>'
+    return dn, dn.Definitions(x.encode(), None)
+
+
+def _num_para(ilvl, num=1):
+    from lxml import etree
+    return etree.fromstring(
+        '<w:p xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:pPr><w:numPr>'
+        f'<w:ilvl w:val="{ilvl}"/><w:numId w:val="{num}"/></w:numPr></w:pPr></w:p>')
+
+
+def test_numbering_islgl_and_out_of_range_is_unsupported():
+    lv = ('<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="upperRoman"/><w:lvlText w:val="第%1章"/></w:lvl>'
+          '<w:lvl w:ilvl="1"><w:start w:val="1"/><w:isLgl/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2"/></w:lvl>'
+          '<w:lvl w:ilvl="2"><w:start w:val="20"/><w:numFmt w:val="decimalEnclosedCircle"/><w:lvlText w:val="%3"/></w:lvl>')
+    dn, defs = _num_defs(lv)
+    n = dn.Numberer(defs)
+    assert n.next(_num_para(0)).label == "第I章"
+    assert n.next(_num_para(1)).label == "1.1"            # isLgl: 上位の I を 1 として出す
+    assert n.next(_num_para(2)).label == "⑳"
+    r = n.next(_num_para(2))                               # 21 は丸数字の範囲外
+    assert r.kind == "unsupported" and "decimalEnclosedCircle" in r.fmt
+
+
+_LV_DEC = ('<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>'
+           '<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2"/></w:lvl>')
+
+
+def test_numbering_deeper_start_override_survives_restart():
+    num = ('<w:num w:numId="1"><w:abstractNumId w:val="0"/>'
+           '<w:lvlOverride w:ilvl="1"><w:startOverride w:val="5"/></w:lvlOverride></w:num>')
+    dn, defs = _num_defs(_LV_DEC, num)
+    n = dn.Numberer(defs)
+    assert [n.next(_num_para(i)).label for i in (0, 1, 1, 0, 1)] == ["1.", "1.5", "1.6", "2.", "2.5"]
+
+
+def test_numbering_lvl_override_restarts_shared_counter():
+    num = ('<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
+           '<w:num w:numId="2"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="0">'
+           '<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1)"/></w:lvl>'
+           '</w:lvlOverride></w:num>')
+    dn, defs = _num_defs(_LV_DEC, num)
+    n = dn.Numberer(defs)
+    assert [n.next(_num_para(0, 1)).label for _ in range(3)] == ["1.", "2.", "3."]
+    assert n.next(_num_para(0, 2)).label == "1)"
+
+
+_W_NS = ('xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+         'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"')
+
+
+def test_docx_decl_line_counts_softbreaks_and_empty_unsupported_counted():
+    from forge import loss
+    numxml = (f'<w:numbering {_W_NS}><w:abstractNum w:abstractNumId="0">{_LV_DEC}</w:abstractNum>'
+              '<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="ordinal"/>'
+              '<w:lvlText w:val="%1"/></w:lvl></w:abstractNum>'
+              '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
+              '<w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num></w:numbering>')
+    num_p = '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="{n}"/></w:numPr></w:pPr>{r}</w:p>'
+    cm = (f'<w:comments {_W_NS}><w:comment w:id="0" w:author="架空">'
+          '<w:p><w:r><w:t>架空一行目</w:t><w:br/><w:t>架空二行目</w:t></w:r></w:p>'
+          + num_p.format(n=1, r="<w:r><w:t>架空の番号つき</w:t></w:r>") + "</w:comment></w:comments>")
+    doc = (f'<w:document {_W_NS}><w:body><w:p><w:r><w:t>架空本文</w:t></w:r>'
+           '<w:r><w:commentReference w:id="0"/></w:r></w:p>'
+           + num_p.format(n=2, r="") + "</w:body></w:document>")
+    with tempfile.TemporaryDirectory() as d:
+        src = Path(d) / "br.docx"
+        _make_docx(src, doc, {"word/numbering.xml": numxml, "word/comments.xml": cm})
+        md, stats = docx_md.convert_with_stats(src)
+        out = Path(d) / "br.docx.md"
+        out.write_text(md, encoding="utf-8")
+        r = vf.check_one(src, out)
+        rep = loss.report(src, stats)
+    assert "> 1. 架空の番号つき" in md and 'num="1." numId=1 ilvl=0 @L4' in md
+    assert (r["missing"], r["residue_chars"], r["label_misplaced"]) == (0, 0, 0), r
+    assert rep["unsupported_numbering"]["by_format"] == {"ordinal": 1}   # 空段落でも数える
+
+
+def test_verify_cell_label_with_trailing_space_and_pipe():
+    md = ('<!-- src: x.docx | 表1 | num="第1章 " numId=1 ilvl=0 @L3C2P1 ; num="a|b" numId=1 ilvl=0 @L3C3P1 -->\n'
+          "| h1 | h2 | h3 |\n|---|---|---|\n| x | 第1章  | a\\|b本文 |\n")
+    out, numbered, misplaced = vf.strip_declared_labels(md)
+    assert misplaced == 0 and numbered == [("第1章 ", " "), ("a|b", "本文 ")]
+    table = out.split("\n", 1)[1]
+    assert "第1章" not in table and "a\\|b" not in table
+
+
+# ---------------------------------------------------------------- コメントのアンカー
+def test_docx_comment_placed_after_anchor_paragraph():
+    md = _num_md()
+    i_para = md.index("\n閾値は5万円とする\n")
+    i_cm = md.index("コメント id=1 作者=架空太郎")
+    i_next = md.index("<!-- src: numbering.docx | 表1")
+    assert i_para < i_cm < i_next                         # 段落の直後、次のブロックより前
+    assert "対象=段落19 対象範囲=「閾値は5万円とする」" in md
+    assert "> 5万円は暫定。経理と要確認" in md
+
+
+def test_docx_comment_in_table_and_empty_paragraph_and_unanchored():
+    md, stats = docx_md.convert_with_stats(NUM_DOCX)
+    assert md.index("| 手順 |") < md.index("コメント id=2") < md.index("参照先: 第2章")
+    assert "対象=表1 行2列2の段落" in md
+    assert "対象=空段落（表1の直後）" in md
+    tail = md[md.index("## 〔アンカー不明のコメント〕"):]
+    assert "コメント id=4" in tail and "コメント id=1" not in tail
+    for body in ("5万円は暫定。経理と要確認", "承認者は部門長で確定か", "空段落に付いたコメント", "どこにも参照されないコメント"):
+        assert md.count(body) == 1
+    assert (stats.comments_total, stats.comments_anchored, stats.comments_unanchored) == (4, 3, ["4"])
+
+
+# ---------------------------------------------------------------- 検証器: 採番ラベルの申告
+def _verify_docx_text(md_text):
+    with tempfile.TemporaryDirectory() as d:
+        out = Path(d) / "numbering.docx.md"
+        out.write_text(md_text, encoding="utf-8")
+        return vf.check_one(NUM_DOCX, out)
+
+
+def test_verify_declared_label_excluded_only_at_declared_position():
+    base = _num_md()
+    r = _verify_docx_text(base)
+    assert (r["missing"], r["residue_chars"], r["label_misplaced"]) == (0, 0, 0)
+    assert r["numbered_paragraphs"] == 15
+    # 申告を消すとラベルは無印の追加として残余に出る
+    undeclared = base.replace(' | num="(1)" numId=3 ilvl=0 @L1', "")
+    assert _verify_docx_text(undeclared)["residue_chars"] > 0
+    # 申告はあるがラベルが冒頭に無い（本文の後ろに移動）→ 位置ずれとして数え、残余にも出る
+    moved = base.replace("\n(1) 貸出は1回5点まで\n", "\n貸出は1回5点まで(1)\n")
+    r = _verify_docx_text(moved)
+    assert r["label_misplaced"] == 1 and r["residue_chars"] > 0
+    # 表セル内の申告も位置で照合する
+    cell = base.replace("| (3) 申請<br>(4) 承認 |", "| 申請(3)<br>(4) 承認 |")
+    assert _verify_docx_text(cell)["label_misplaced"] == 1
+
+
+# ---------------------------------------------------------------- PDF照合
+def test_pdf_check_skips_with_reason_when_tools_missing():
+    import shutil
+    orig = shutil.which
+    shutil.which = lambda n: None
+    try:
+        res = vf.pdf_check(NUM_DOCX, Path("/nonexistent.md"), [])
+    finally:
+        shutil.which = orig
+    assert res["status"] == "skipped"
+    assert "soffice" in res["reason"] and "pdftotext" in res["reason"]
+
+
+def test_pdf_compare_numbering_and_pdf_only_text():
+    pdf = ("            架空備品貸出 規程\n"
+           "1.\t概要\n"
+           "  (1)   申請者が架空備品を\n"           # 行の途中で折り返し
+           "        申請する\n"
+           "ア　部門長が承認する\n"                  # 全角空白区切り
+           "(9) 総務が確認する\n"                     # MD では イ → 不一致
+           "- 3 -\n")                                 # ページ番号（MDに無い）
+    numbered = [("1.", "概要"), ("(1)", " 申請者が架空備品を申請する"), ("ア", " 部門長が承認する"),
+                ("イ", " 総務が確認する")]
+    md = "# 1. 概要\n(1) 申請者が架空備品を申請する\nア 部門長が承認する\nイ 総務が確認する\n架空備品貸出 規程\n"
+    r = vf.pdf_compare(pdf, numbered, md)
+    nb = r["numbering"]
+    assert (nb["checked"], nb["matched"]) == (4, 3)
+    assert nb["mismatch_examples"] == [{"label": "イ", "start": " 総務が確認する"}]
+    assert r["pdf_only"]["examples"] == ["(9)総務が確認する", "-3-"]
+
+
+def test_verify_main_records_pdf_status_in_json():
+    import shutil
+    with tempfile.TemporaryDirectory() as d:
+        srcd, mdd = Path(d) / "src", Path(d) / "md"
+        srcd.mkdir()
+        mdd.mkdir()
+        (srcd / NUM_DOCX.name).write_bytes(NUM_DOCX.read_bytes())
+        (mdd / (NUM_DOCX.name + ".md")).write_text(_num_md(), encoding="utf-8")
+        argv, orig = sys.argv, shutil.which
+        sys.argv = ["verify_fidelity.py", "--src", str(srcd), "--md", str(mdd), "--pdf"]
+        shutil.which = lambda n: None
+        try:
+            rc = vf.main()
+        finally:
+            sys.argv, shutil.which = argv, orig
+        import json
+        res = json.loads((mdd / "_fidelity.json").read_text(encoding="utf-8"))
+    assert rc == 0 and res[0]["pdf"]["status"] == "skipped" and res[0]["pdf"]["reason"]
+    assert "_numbered" not in res[0]
+
+
+# ---------------------------------------------------------------- 隠しファイル(AppleDouble)
+def test_source_scan_skips_hidden_appledouble_files():
+    import forge_md
+    import shutil
+    with tempfile.TemporaryDirectory() as d:
+        srcd, mdd, outd = Path(d) / "src", Path(d) / "md", Path(d) / "out"
+        srcd.mkdir()
+        mdd.mkdir()
+        shutil.copy(NUM_DOCX, srcd / NUM_DOCX.name)
+        (srcd / ("._" + NUM_DOCX.name)).write_bytes(b"\xb0\x00\xff not a zip")   # macOS tar の AppleDouble
+        (mdd / (NUM_DOCX.name + ".md")).write_text(_num_md(), encoding="utf-8")
+        argv = sys.argv
+        sys.argv = ["verify_fidelity.py", "--src", str(srcd), "--md", str(mdd), "--json", str(Path(d) / "f.json")]
+        try:
+            rc = vf.main()
+        finally:
+            sys.argv = argv
+        import json
+        res = json.loads((Path(d) / "f.json").read_text(encoding="utf-8"))
+        sys.argv = ["forge_md.py", "--src", str(srcd), "--out", str(outd)]
+        try:
+            assert forge_md.main() == 0
+        finally:
+            sys.argv = argv
+        names = sorted(p.name for p in outd.iterdir() if p.suffix == ".md")
+    assert rc == 0 and [r["file"] for r in res] == [NUM_DOCX.name]
+    assert names == [NUM_DOCX.name + ".md"]
+
+
+# ---------------------------------------------------------------- 喪失レポート
+def test_loss_report_docx_counts():
+    from forge import loss
+    _, stats = docx_md.convert_with_stats(NUM_DOCX)
+    rep = loss.report(NUM_DOCX, stats)
+    assert rep["fields_without_result"]["count"] == 1 and rep["fields_without_result"]["by_type"] == {"SEQ": 1}
+    assert rep["unanchored_comments"]["count"] == 1 and rep["unanchored_comments"]["ids"] == ["4"]
+    assert rep["images"]["count"] == 0
+    assert all("method" in v for v in rep.values())
+
+
+def test_loss_report_pptx_and_xlsx_counts():
+    from forge import loss
+    p = loss.report(SAMPLE / "flow-deck.pptx")
+    assert p["connectors_unconnected"]["count"] == 1 and p["connectors_half_connected"]["count"] == 0
+    assert p["connectors_connected"]["count"] == 11
+    x = loss.report(SAMPLE / "requirements.xlsx")
+    assert x["empty_filled_cells"]["count"] == 8 and x["print_titles"]["count"] == 1
+    assert loss.summary_line("loan-ledger.xlsx", loss.report(SAMPLE / "loan-ledger.xlsx")).endswith("喪失なし")
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:

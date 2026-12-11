@@ -11,9 +11,11 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python tools/make_sample.py          # 既存サンプル再生成（任意。要CJKフォント。生成済みを同梱）
 .venv/bin/python tools/make_sample_pptx.py     # 意地悪PPT -> sample/flow-deck.pptx
 .venv/bin/python tools/make_sample_xlsx_quirks.py  # 意地悪xlsx -> sample/loan-ledger.xlsx
-.venv/bin/python tools/forge_md.py             # sample/ -> md/<資料名>.md
+.venv/bin/python tools/make_sample_docx_numbering.py  # 採番・コメントの意地悪docx（手組みXML）-> sample/numbering.docx
+.venv/bin/python tools/forge_md.py             # sample/ -> md/<資料名>.md と md/_loss.json（喪失レポート）
 .venv/bin/python tools/forge_md.py --images    # さらに pptx をスライド画像化（soffice + pdftoppm が必要）
 .venv/bin/python tools/verify_fidelity.py      # 忠実度の数値（欠落・カバレッジ・余分）
+.venv/bin/python tools/verify_fidelity.py --pdf  # さらに PDF 照合（soffice + pdftotext が必要。無ければ理由つきでスキップ）
 .venv/bin/python tests/test_forge.py
 ```
 
@@ -23,10 +25,10 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 | パス | 役割 |
 |---|---|
-| `tools/forge_md.py`, `tools/forge/` | 忠実MD化（docx_md / xlsx_md / pptx_md / pptx_model / markup） |
-| `tools/verify_fidelity.py` | 元XMLを独立に走査する忠実度検証 |
-| `tools/make_sample*.py`, `sample/` | 架空サンプルと生成スクリプト（pptx・xlsx の意地悪サンプルを含む） |
-| `md/` | 変換結果一式（`_fidelity.json` は検証結果） |
+| `tools/forge_md.py`, `tools/forge/` | 忠実MD化（docx_md / docx_numbering / xlsx_md / pptx_md / pptx_model / markup）と喪失レポート（loss） |
+| `tools/verify_fidelity.py` | 元XMLを独立に走査する忠実度検証と PDF 照合（`--pdf`） |
+| `tools/make_sample*.py`, `sample/` | 架空サンプルと生成スクリプト（docx・pptx・xlsx の意地悪サンプルを含む） |
+| `md/` | 変換結果一式（`_fidelity.json` は検証結果、`_loss.json` は喪失レポート） |
 | `tests/test_forge.py` | 変換器・検証器のテスト（検証器が欠落/無印の追加を検出できることも確認） |
 | `legacy/structured-prototype/` | 旧・構造化試作（下記） |
 
@@ -37,17 +39,85 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 `ingest.py` の sample パスだけ移動に合わせて修正。`make_sample.py` と `sample/` は共用なので残置）。
 別工程でシステム要件を作るとき、`md/` を入力にしてこの構造化・確認キューの考え方を再利用できる。
 
-## 結果（2026-12-11、`verify_fidelity.py`）
+## 結果（2026-12-11、変換器 1.1、`verify_fidelity.py`）
 
-| 資料 | 断片 | 欠落 | カバレッジ | 順序逆転 | 変換器の行 | 余分文字 |
-|---|---|---|---|---|---|---|
-| requirements.docx | 193 | 0 | 100% | 0 | 3 | 0 |
-| requirements.xlsx | 335 | 0 | 100% | 0 | 10 | 0 |
-| loan-ledger.xlsx | 28 | 0 | 100% | 0 | 6 | 0 |
-| flow-deck.pptx | 66 | 0 | 100% | （対象外） | 93 | 0 |
-| flow.png | — | — | 検証対象外（転記） | — | — | — |
+| 資料 | 断片 | 欠落 | カバレッジ | 順序逆転 | 変換器の行 | 余分文字 | 採番段落 |
+|---|---|---|---|---|---|---|---|
+| requirements.docx | 193 | 0 | 100% | 0 | 3 | 0 | 0（記号箇条書き18） |
+| numbering.docx | 30 | 0 | 100% | 0 | 7 | 0 | 15 |
+| requirements.xlsx | 335 | 0 | 100% | 0 | 10 | 0 | — |
+| loan-ledger.xlsx | 28 | 0 | 100% | 0 | 6 | 0 | — |
+| flow-deck.pptx | 66 | 0 | 100% | （対象外） | 98 | 0 | — |
+| flow.png | — | — | 検証対象外（転記） | — | — | — | — |
 
 100% は「断片が含まれる」ことだけを示す。読み順・意味・矢印の正しさは別（DESIGN.md の限界）。
+採番ラベルは XML に無い文字なので、出所コメントの申告どおりの位置にあるものだけ余分字から除いている。
+**余分0は採番の正しさを意味しない**（正しさは `--pdf` の採番一致率で見る）。PDF照合（LibreOffice環境で実行、2026-12-11）: 自作 numbering.docx は採番一致 14/15
+（不一致1件は lvlRestart=0 の段落で、仕様どおりリセットしない変換器と、リセットする
+LibreOffice の描画差）。実物6件では requirements-template.docx 329/329・
+project-plan.docx 64/64 とも採番一致100%、コメント132件は全件アンカー位置に出た。
+副指標「PDFにありMDに無い行」は行分割ノイズが大きく、発見用の参考値にとどまる。
+
+## docx: 自動採番
+
+`word/numbering.xml` と `word/styles.xml` から段落ごとの採番ラベルを再現し（`tools/forge/docx_numbering.py`）、
+段落本文の先頭に描画どおり置く。
+
+- 出力例: 見出しは `## 1.1 目的`（見出し記号とラベルの両方）、本文は `(1) 申請者が…`、記号箇条書きは `- 備品は…`。
+  ラベルと本文の区切りは suff=tab/space なら半角空白1つ、nothing なら無し。
+  Markdown の順序付きリストと解釈されうる `1. …` もエスケープしない（DESIGN の「MD記法の置換は2つだけ」に従う）。
+- 出所コメントの申告: `<!-- src: … | 段落12 | num="3.2" numId=5 ilvl=1 @L1 -->`。
+  `@L` は出所コメント以降の行番号、表セルは `@L3C2P1`（行・列・セル内の `<br>` 区切りの何番目か）。
+  記号は `bullet="\uf0b7"`、未対応書式は `num?=書式名`（ラベルは出さず `> 【変換器】採番ラベル未再現…` を置く）。
+- 解決順: 直接 numPr > スタイル（pStyle → basedOn 連鎖、既定段落スタイル）の numPr。ilvl は直接 → スタイル →
+  abstractNum の pStyle 紐付け → 0。numId=0 は採番なし（スタイルの採番を解除）。numStyleLink も辿る。
+- カウンタは **abstractNum 単位**（同じ抽象定義を参照する num は番号を引き継ぐ）。num の startOverride は
+  その numId の初使用時に適用。lvlOverride 内の lvl はレベル定義を置き換える。lvlRestart（0=リセットしない）と isLgl に対応。
+  未使用の上位レベルを `%N` で参照したら、そのレベルの開始値を出す（近似）。
+- カウンタ列の分け方: 本文（表セル内を含む・文書順）で1本 / 本文中テキストボックス群で1本 /
+  コメント本文で1本 / ヘッダ・フッタ・脚注・文末脚注はパーツごとに1本。別ストーリーの数え方は Word/LibreOffice の
+  実装依存なので、PDF照合で確かめる対象（未検証の近似）。
+- 採番の無い段落は、スタイル名が「List…」でも `- ` を付けない（旧版は付けていた）。
+
+| numFmt | 対応 |
+|---|---|
+| decimal, decimalHalfWidth, decimalZero, decimalFullWidth, decimalFullWidth2 | 対応 |
+| decimalEnclosedCircle, decimalEnclosedCircleChinese | 1〜20（①〜⑳）のみ。21以上は未対応扱い |
+| upperRoman, lowerRoman (1〜3999), upperLetter, lowerLetter (A..Z, AA, BB…) | 対応 |
+| aiueo（半角ｱｲｳ）, aiueoFullWidth（アイウ）, iroha, irohaFullWidth | 文字数の範囲内のみ（46/48）。超えたら未対応扱い |
+| japaneseCounting（一〜九十九） | 99 まで |
+| none, bullet | 対応（none は空、bullet は `- ` と出所に記号） |
+| 上記以外（ganada, chineseCounting, ideographTraditional, ordinal, cardinalText, ハングル・アラビア系、カスタム書式等） | **未対応**: ラベルを出さず変換器注記＋喪失レポートに数える |
+
+## docx: コメントのアンカー
+
+コメントは末尾に一括しない。`commentReference` のある段落（無ければ `commentRangeStart` の段落）の直後に置き、
+`> 【変換器】コメント id=… 作者=… 日時=… 対象=段落12 対象範囲=「…」` の後にコメント本文を `> ` 引用で原文のまま出す
+（対象範囲は60字で切り、全長を付記）。表内の段落なら表の直後（`対象=表3 行2列4の段落`）、空段落なら直前ブロックを示す。
+本文に参照が無いものだけ末尾の `## 〔アンカー不明のコメント〕` に置く（付随パーツ内に参照がある場合はその旨を書く）。
+返信関係（commentsExtended）は未対応。
+
+## PDF照合（`verify_fidelity.py --pdf`）
+
+LibreOffice（`soffice --headless --convert-to pdf`、専用の一時プロファイル）→ `pdftotext -layout` の描画文字を第二の正解にする。
+コマンドが無い・タイムアウト（既定180秒、`--pdf-timeout`）・PDF未出力のときは `"status": "skipped"` と理由を記録し、黙って合格にしない。
+結果は資料ごとに `_fidelity.json` の `pdf` キーへ（別ファイルにしないのは、XML照合と並べて読むため）。合否（終了コード）には使わない。
+
+- 主指標 `numbering`: MDの採番つき段落ごとに「ラベル + 段落冒頭8字」が PDF の同じ行（空白除去後）にあるか。一致率と不一致例（最大10件）
+- 副指標 `pdf_only`: PDFの行（空白除去後、2字以上）のうち MD 全体に無いものの行数・字数・例（最大10件）。
+  ページ番号・マスタ文言・採番の取りこぼし等の発見用で、行分割・合字の癖でノイズが出る
+- LibreOffice の描画は Word と一致しないことがある。不一致は切り分けの対象であって、即変換器の誤りではない
+
+## 喪失レポート（`md/_loss.json`）
+
+`forge_md.py` が資料ごとに、MDに写せなかったものを XML から数えて出す（MD本文には入れない。`--out` 先に書く）。
+各項目は `{count, method}`。0 は「数えた範囲では無い」の意味。
+
+| 形式 | 項目（数え方は JSON の method に記載） |
+|---|---|
+| docx | 画像参照（a:blip・v:imagedata）、media ファイル、グラフ、SmartArt、OLE、動画、未対応の採番書式（書式別）、結果の無いフィールド（種類別）、アンカー不明コメント |
+| pptx | 画像（p:pic）、media ファイル、未接続/片側接続のコネクタ（参考に両端接続数）、グラフ、SmartArt、OLE、動画・音声、マスタ/レイアウト上の非プレースホルダ文字図形 |
+| xlsx | 画像、media ファイル、グラフ、描画上の文字入り図形、値の無い solid 塗りセル、データ検証（うちリスト型）、条件付き書式、印刷タイトル |
 
 ## PPTサンプル（意地悪）と取得状況
 

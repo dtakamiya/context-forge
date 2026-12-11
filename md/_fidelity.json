@@ -10,7 +10,35 @@
     "converter_lines": 98,
     "residue_chars": 0,
     "residue_sample": "",
-    "missing_samples": []
+    "missing_samples": [],
+    "numbered_paragraphs": 0,
+    "label_misplaced": 0,
+    "pdf": {
+      "status": "ok",
+      "numbering": {
+        "checked": 0,
+        "matched": 0,
+        "match_pct": null,
+        "mismatch_examples": []
+      },
+      "pdf_only": {
+        "pdf_lines": 42,
+        "lines_not_in_md": 14,
+        "chars_not_in_md": 220,
+        "examples": [
+          "利用者備品を検索して貸出申請",
+          "取得価格がいいえ自動承認",
+          "システム50,000円以貸出確定・受取案内を通知",
+          "予約は60日前から条件:取得価格が50,000円以上は部門長承認が必要。",
+          "※延長は1回のみ？（要確認・担当:山田部門長が承認",
+          "(架空)）否認時は理由を通知",
+          "返却へ？窓口で受け渡し",
+          "総務窓口QRコードと社員証を読取",
+          "状態確認あり",
+          "総務窓口破損・紛失あ"
+        ]
+      }
+    }
   },
   {
     "file": "loan-ledger.xlsx",
@@ -23,7 +51,74 @@
     "converter_lines": 6,
     "residue_chars": 0,
     "residue_sample": "",
-    "missing_samples": []
+    "missing_samples": [],
+    "numbered_paragraphs": 0,
+    "label_misplaced": 0,
+    "pdf": {
+      "status": "ok",
+      "numbering": {
+        "checked": 0,
+        "matched": 0,
+        "match_pct": null,
+        "mismatch_examples": []
+      },
+      "pdf_only": {
+        "pdf_lines": 6,
+        "lines_not_in_md": 5,
+        "chars_not_in_md": 67,
+        "examples": [
+          "区分備品貸出日日数備考",
+          "ノートPC###14延長不可",
+          "一般プロジェク###約10黄色=確認中返却日は未定",
+          "高額カメラ###日数未入力",
+          "合計14"
+        ]
+      }
+    }
+  },
+  {
+    "file": "numbering.docx",
+    "kind": "docx",
+    "fragments": 30,
+    "matched": 30,
+    "missing": 0,
+    "coverage_pct": 100.0,
+    "order_reversals": 0,
+    "converter_lines": 7,
+    "residue_chars": 0,
+    "residue_sample": "",
+    "missing_samples": [],
+    "numbered_paragraphs": 15,
+    "label_misplaced": 0,
+    "pdf": {
+      "status": "ok",
+      "numbering": {
+        "checked": 15,
+        "matched": 14,
+        "match_pct": 93.33,
+        "mismatch_examples": [
+          {
+            "label": "ウ",
+            "start": " 総務が返却を記録する"
+          }
+        ]
+      },
+      "pdf_only": {
+        "pdf_lines": 24,
+        "lines_not_in_md": 8,
+        "chars_not_in_md": 101,
+        "examples": [
+          "ア総務が返却を記録する",
+          "備品は丁寧に扱う",
+          "・破損時は総務へ連絡する",
+          "가.架空の未対応書式の段落",
+          "項目内容",
+          "手順(3)申請",
+          "参照先:Error:Referencesourcenotfound",
+          "結果の無いフィールド:1"
+        ]
+      }
+    }
   },
   {
     "file": "requirements.docx",
@@ -36,7 +131,35 @@
     "converter_lines": 3,
     "residue_chars": 0,
     "residue_sample": "",
-    "missing_samples": []
+    "missing_samples": [],
+    "numbered_paragraphs": 0,
+    "label_misplaced": 0,
+    "pdf": {
+      "status": "ok",
+      "numbering": {
+        "checked": 0,
+        "matched": 0,
+        "match_pct": null,
+        "mismatch_examples": []
+      },
+      "pdf_only": {
+        "pdf_lines": 196,
+        "lines_not_in_md": 60,
+        "chars_not_in_md": 1579,
+        "examples": [
+          "版日付改訂内容作成者",
+          "0.82026年10月15初版(ドラフト)。総務部内レビュー用業務改善推進課",
+          "1.02026年10月29部門長レビュー指摘を反映。棚卸し要件を追業務改善推進課",
+          "日加",
+          "1.12026年11月10非機能要件(セキュリティ・バックアップ)を情報システム部",
+          "日追記",
+          "1.22026年11月20業務ルール表を整理し、要件一覧・フロー図業務改善推進課",
+          "日と版を合わせた",
+          "台帳が拠点ごとに分散し、全社の在庫・所在が把握できない",
+          "予約の重複や貸出簿への記入漏れにより、当日になって借りられないことがある"
+        ]
+      }
+    }
   },
   {
     "file": "requirements.xlsx",
@@ -49,6 +172,34 @@
     "converter_lines": 10,
     "residue_chars": 0,
     "residue_sample": "",
-    "missing_samples": []
+    "missing_samples": [],
+    "numbered_paragraphs": 0,
+    "label_misplaced": 0,
+    "pdf": {
+      "status": "ok",
+      "numbering": {
+        "checked": 0,
+        "matched": 0,
+        "match_pct": null,
+        "mismatch_examples": []
+      },
+      "pdf_only": {
+        "pdf_lines": 134,
+        "lines_not_in_md": 93,
+        "chars_not_in_md": 1967,
+        "examples": [
+          "要件ID要件名要件概要優先度担当部門概算工数備考",
+          "大分類中分類",
+          "資産の登録・変更資産コード、名称、カテゴリ、型番、シリアル番号、取得価格、資産コードはB-＋6桁連番",
+          "FR-001高総務部8",
+          "CSV一括登録拠点別台帳からの移行を想定し、CSVで一括登録・一括更新でき約2,400点",
+          "登録FR-002高総務部5人日",
+          "資産台帳る。シリアル番号の重複はエラー一覧を出す",
+          "QRラベル印刷資産コードのQRコードラベルを1点ずつ／まとめて印刷できるラベル用紙は総務部調達",
+          "FR-003高総務部3",
+          "廃棄処理廃棄した資産は削除せず「廃棄済」として履歴を残す-"
+        ]
+      }
+    }
   }
 ]

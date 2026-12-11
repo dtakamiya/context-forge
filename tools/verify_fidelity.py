@@ -9,6 +9,8 @@
   断片数 / 一致 / 欠落 / カバレッジ% / 順序逆転(docx・xlsx本文のみ) /
   変換器が足した行数(『> 【変換器】』行と『〔…〕』見出し) /
   原文にもMD構文にも由来しない残余文字数（= 無印の余分な追加の疑い）
+docx の自動採番ラベルは XML に無い文字のため、出所コメントの申告（num="…" @L…）どおりの位置にあるものだけ
+残余から除く（採番の正しさは保証しない）。--pdf で LibreOffice の描画文字と照合する（無ければ理由つきでスキップ）。
 検証できないこと:
   読み順の正しさ(pptx)、意味の保存、画像の転記、図形間の関係(矢印の向き等)の正しさ。
   断片が短い場合の別箇所での偶然一致（消費方式で緩和するが皆無にはならない）。
@@ -175,6 +177,71 @@ XLSX_TAG = re.compile(r" \{(?:[^{}]*)\}")
 SYNTAX_CHARS = set("|-#>*:=,()[]{}\\ ")
 
 
+# ------------------------------------------------------------ 採番ラベルの申告（docx）
+# 変換器は自動採番ラベルを段落冒頭に描画どおり置き、出所コメントで申告する:
+#   num="3.2" numId=5 ilvl=1 @L1        … 出所コメント以降のブロック内 1 行目の冒頭
+#   num="(1)" numId=7 ilvl=0 @L3C2P1   … 表の 3 行目（区切り行を含む）・2 列目・<br> 区切りの 1 番目の冒頭
+# 申告されたラベルは、申告どおりの位置にある場合だけ残余文字の計算から除く（全体置換はしない）。
+# 位置に無い申告は label_misplaced として数え、文字はそのまま残余に残る。
+# これは「XMLに無い文字を変換器が申告つきで足した」ことの確認であり、採番の正しさの証明ではない。
+DECL_RE = re.compile(r'num=("(?:[^"\\]|\\.)*") numId=\S+ ilvl=\d+ @L(\d+)(?:C(\d+)P(\d+))?')
+LINE_PREFIX = re.compile(r"^(?:#{1,6} |> )?(?:- )?")
+CELL_SPLIT = re.compile(r"(?<!\\)\|")
+
+
+def _strip_at_start(s, label):
+    """s の先頭（行頭記法の後）に label があれば (除いた文字列, 残り本文) を返す。無ければ None。"""
+    head = LINE_PREFIX.match(s).group(0)
+    rest = s[len(head):]
+    if not rest.startswith(label):
+        return None
+    return head + rest[len(label):], rest[len(label):]
+
+
+def _strip_cell(line, col, seg, label):
+    cells = CELL_SPLIT.split(line)
+    if col >= len(cells):
+        return None
+    label = label.replace("\\", "\\\\").replace("|", "\\|")   # 表セルの記法（\ と | のエスケープ）に合わせる
+    body = cells[col][1:] if cells[col].startswith(" ") else cells[col]   # GFM の区切り空白は1つだけ外す
+    parts = body.split("<br>")
+    if seg - 1 >= len(parts) or not parts[seg - 1].startswith(label):
+        return None
+    rest = parts[seg - 1][len(label):]
+    parts[seg - 1] = rest
+    cells[col] = " " + "<br>".join(parts)
+    return "|".join(cells), rest
+
+
+def strip_declared_labels(text):
+    """(ラベルを除いたMD, [(ラベル, 段落冒頭の本文)], 位置に無かった申告数)。"""
+    lines = text.split("\n")
+    numbered, misplaced = [], 0
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        decls = DECL_RE.findall(line) if line.startswith("<!-- src:") else []
+        if not decls:
+            i += 1
+            continue
+        end = i + 1
+        while end < len(lines) and not lines[end].startswith("<!--"):
+            end += 1
+        for q, ln, col, seg in decls:
+            label = json.loads(q)
+            k = i + int(ln)
+            got = None
+            if k < end:
+                got = _strip_cell(lines[k], int(col), int(seg), label) if col else _strip_at_start(lines[k], label)
+            if got is None:
+                misplaced += 1
+                continue
+            lines[k] = got[0]
+            numbered.append((label, got[1].split("<br>")[0].split("|")[0]))
+        i = end
+    return "\n".join(lines), numbered, misplaced
+
+
 def split_md(text, kind):
     """(可視本文, 変換器行数)。コメントと変換器文言を除く。"""
     no_comment = COMMENT_RE.sub("", text)
@@ -226,6 +293,9 @@ def match(fragments, visible, ordered):
 def check_one(src: Path, md: Path):
     kind = src.suffix.lower().lstrip(".")
     text = md.read_text(encoding="utf-8")
+    numbered, misplaced = [], 0
+    if kind == "docx":
+        text, numbered, misplaced = strip_declared_labels(text)
     visible, n_notes = split_md(text, kind)
     ordered_n = None
     if kind == "docx":
@@ -269,6 +339,8 @@ def check_one(src: Path, md: Path):
         "order_reversals": ordered_n, "converter_lines": n_notes,
         "residue_chars": len(residue), "residue_sample": residue[:80],
         "missing_samples": [m[:60] for m in missing[:10]],
+        "numbered_paragraphs": len(numbered), "label_misplaced": misplaced,
+        "_numbered": numbered,
     }
 
 
@@ -298,14 +370,123 @@ def _num_present(raw: str, coord: str, v: str) -> bool:
     return any(abs(n - want) < 1e-9 * max(1.0, abs(want)) for n in nums)
 
 
+# ------------------------------------------------------------ PDF照合（--pdf）
+# LibreOffice でレンダリングした描画文字を第二の正解にする（DESIGN.md「PDF照合」）。
+# soffice / pdftotext が無ければスキップし理由を結果に書く（黙って合格にしない）。合否(終了コード)には使わない。
+PDF_TIMEOUT_SEC = 180
+PDF_EXAMPLES = 10
+NUM_START_CHARS = 8      # 採番照合で見る段落冒頭の文字数（空白除去後）
+PDF_ONLY_MIN_CHARS = 2   # これより短いPDF行は副指標に数えない（ページ番号の断片等のノイズ）
+_WS = re.compile(r"\s+")
+
+
+def _ws(s):
+    return _WS.sub("", s)
+
+
+def pdf_tools():
+    """(soffice, pdftotext) のパス。無い方は None。"""
+    import shutil
+    return (shutil.which("soffice") or shutil.which("libreoffice")), shutil.which("pdftotext")
+
+
+def render_pdf_text(src, timeout=PDF_TIMEOUT_SEC):
+    """(PDFのテキスト or None, スキップ/失敗理由)。一時ディレクトリで変換し、後片付けする。"""
+    import subprocess
+    import tempfile
+    soffice, pdftotext = pdf_tools()
+    lacking = [n for n, p in (("soffice", soffice), ("pdftotext", pdftotext)) if not p]
+    if lacking:
+        return None, f"{'、'.join(lacking)} が見つからないためスキップ（LibreOffice と poppler-utils のある環境で --pdf を再実行）"
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        # 起動中のLibreOfficeやプロファイルのロックで変換が黙って空振りするのを避けるため、専用プロファイルを使う
+        cmd = [soffice, f"-env:UserInstallation={(tmp / 'profile').as_uri()}", "--headless", "--norestore",
+               "--convert-to", "pdf", "--outdir", str(tmp), str(src.resolve())]
+        try:
+            so = subprocess.run(cmd, capture_output=True, timeout=timeout, check=False)
+        except subprocess.TimeoutExpired:
+            return None, f"soffice が {timeout} 秒でタイムアウト"
+        pdf = tmp / (src.stem + ".pdf")
+        if not pdf.exists():
+            tail = (so.stderr or so.stdout).decode("utf-8", "replace").strip()[-300:]
+            return None, f"soffice がPDFを出力しなかった (rc={so.returncode}): {tail}"
+        try:
+            r = subprocess.run([pdftotext, "-layout", "-enc", "UTF-8", str(pdf), "-"],
+                               capture_output=True, timeout=timeout, check=False)
+        except subprocess.TimeoutExpired:
+            return None, f"pdftotext が {timeout} 秒でタイムアウト"
+        if r.returncode != 0:
+            return None, f"pdftotext が失敗 (rc={r.returncode}): {r.stderr.decode('utf-8', 'replace')[:200]}"
+        return r.stdout.decode("utf-8", "replace"), ""
+
+
+def pdf_compare(pdf_text, numbered, md_text):
+    """PDFの描画文字とMDの突き合わせ（純関数）。
+
+    主指標: 採番つき段落ごとに「ラベル + 段落冒頭」が PDF の同じ行（空白除去後）にあるか。
+    副指標: PDFの行（空白除去後）のうち、MD全体（HTMLコメントを除く。空白・<br> 除去）に無いものの量と例。
+    """
+    pdf_lines = [_ws(l) for l in pdf_text.splitlines()]
+    pdf_lines = [l for l in pdf_lines if l]
+    hits, misses = 0, []
+    for label, start in numbered:
+        key = _ws(label) + _ws(start)[:NUM_START_CHARS]
+        # ラベルだけの段落（本文なし）は部分一致だと他所の "1." 等に当たるので、行全体の一致を求める
+        found = any(key == l for l in pdf_lines) if not _ws(start) else any(key in l for l in pdf_lines)
+        if key and found:
+            hits += 1
+        else:
+            misses.append({"label": label, "start": start[:30]})
+    md_flat = _ws(COMMENT_RE.sub("", md_text).replace("<br>", "").replace("\\|", "|"))
+    only = [l for l in pdf_lines if len(l) >= PDF_ONLY_MIN_CHARS and l not in md_flat]
+    n = len(numbered)
+    return {
+        "status": "ok",
+        "numbering": {"checked": n, "matched": hits,
+                      "match_pct": round(100.0 * hits / n, 2) if n else None,
+                      "mismatch_examples": misses[:PDF_EXAMPLES]},
+        "pdf_only": {"pdf_lines": len(pdf_lines), "lines_not_in_md": len(only),
+                     "chars_not_in_md": sum(len(l) for l in only),
+                     "examples": [l[:60] for l in only[:PDF_EXAMPLES]]},
+    }
+
+
+def pdf_check(src, md_path, numbered, timeout=PDF_TIMEOUT_SEC):
+    text, reason = render_pdf_text(src, timeout)
+    if text is None:
+        return {"status": "skipped", "reason": reason}
+    return pdf_compare(text, numbered, md_path.read_text(encoding="utf-8"))
+
+
+def _print_pdf(r):
+    pdf = r.get("pdf", {})
+    if pdf.get("status") == "skipped":
+        print(f"    PDF照合: スキップ — {pdf['reason']}")
+    elif pdf.get("status") == "ok":
+        nb, po = pdf["numbering"], pdf["pdf_only"]
+        rate = "対象なし" if nb["checked"] == 0 else f"{nb['matched']}/{nb['checked']} ({nb['match_pct']}%)"
+        print(f"    PDF照合: 採番一致 {rate} / PDFにありMDに無い行 {po['lines_not_in_md']}/{po['pdf_lines']}"
+              f" ({po['chars_not_in_md']}字, 参考値)")
+        for m in nb["mismatch_examples"]:
+            print(f"      採番不一致: {m['label']!r} + {m['start']!r}")
+        for e in po["examples"]:
+            print(f"      PDFのみ: {e}")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", type=Path, default=ROOT / "sample")
     ap.add_argument("--md", type=Path, default=ROOT / "md")
     ap.add_argument("--json", type=Path, default=None)
+    ap.add_argument("--pdf", action="store_true",
+                    help="soffice+pdftotext で描画文字と照合（無ければスキップし理由を記録）")
+    ap.add_argument("--pdf-timeout", type=int, default=PDF_TIMEOUT_SEC)
     args = ap.parse_args()
     results, rc = [], 0
     for s in sorted(args.src.iterdir()):
+        if s.name.startswith("."):  # AppleDouble (._*) など隠しファイルは対象外
+            continue
         if s.suffix.lower() not in (".docx", ".xlsx", ".pptx"):
             continue
         md = args.md / (s.name + ".md")
@@ -314,18 +495,26 @@ def main() -> int:
             rc = 1
             continue
         r = check_one(s, md)
+        numbered = r.pop("_numbered")
+        r["pdf"] = pdf_check(s, md, numbered, args.pdf_timeout) if args.pdf else {"status": "not_requested"}
         results.append(r)
-        if r["missing"] or r["residue_chars"]:
+        if r["missing"] or r["residue_chars"] or r["label_misplaced"]:
             rc = 1
-    print(f"{'資料':<28}{'断片':>6}{'一致':>6}{'欠落':>5}{'率%':>8}{'順序逆転':>8}{'変換器行':>8}{'余分字':>7}")
+    print(f"{'資料':<28}{'断片':>6}{'一致':>6}{'欠落':>5}{'率%':>8}{'順序逆転':>8}{'変換器行':>8}{'余分字':>7}{'採番':>6}")
     for r in results:
         print(f"{r['file']:<28}{r['fragments']:>6}{r['matched']:>6}{r['missing']:>5}{r['coverage_pct']:>8}"
-              f"{str(r['order_reversals']):>8}{r['converter_lines']:>8}{r['residue_chars']:>7}")
+              f"{str(r['order_reversals']):>8}{r['converter_lines']:>8}{r['residue_chars']:>7}{r['numbered_paragraphs']:>6}")
         for m in r["missing_samples"]:
             print(f"    欠落: {m}")
         if r["residue_chars"]:
             print(f"    余分(原文・構文に由来しない)文字: {r['residue_sample']!r}")
+        if r["label_misplaced"]:
+            print(f"    申告位置に無い採番ラベル: {r['label_misplaced']}")
+        _print_pdf(r)
     print("画像(.png)は転記のため対象外。pptxの読み順の正しさは検証できない。")
+    print("採番ラベルは出所コメントの申告どおりの位置にあるものを余分字から除いている（採番の正しさは --pdf で確認）。")
+    if not args.pdf:
+        print("PDF照合は未実行（--pdf で実行。soffice と pdftotext が必要）。")
     out = args.json or (args.md / "_fidelity.json")
     out.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
     return rc

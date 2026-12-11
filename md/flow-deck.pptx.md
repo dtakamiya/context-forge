@@ -1,4 +1,4 @@
-<!-- forge-md 1.0 | source: flow-deck.pptx | type: pptx | sha256: ee5f07b5af5a929d -->
+<!-- forge-md 1.1 | source: flow-deck.pptx | type: pptx | sha256: ee5f07b5af5a929d -->
 > 【変換器】このファイルは元資料の忠実な文字起こしである。要約・言い換え・補完はしていない。原文以外の可視文言は『> 【変換器】』行と『〔…〕』見出しだけ。出所は <!-- src: --> コメント。
 
 > 【変換器】読み順は図形の位置からの近似（方式は DESIGN.md / pptx_md.py 冒頭）。矢印の接続関係は接続情報(stCxn/endCxn)による事実。スライドマスタ・レイアウト上の固定文言は対象外。

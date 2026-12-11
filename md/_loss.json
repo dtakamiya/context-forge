@@ -1,0 +1,202 @@
+{
+  "flow-deck.pptx": {
+    "images": {
+      "count": 0,
+      "method": "スライド上の p:pic の数（画像内の文字は出力されない）"
+    },
+    "media_files": {
+      "count": 0,
+      "method": "ppt/media/ 配下のファイル数"
+    },
+    "connectors_unconnected": {
+      "count": 1,
+      "method": "p:cxnSp のうち stCxn も endCxn も無いもの（接続先が不明）"
+    },
+    "connectors_half_connected": {
+      "count": 0,
+      "method": "p:cxnSp のうち片端だけ接続のもの"
+    },
+    "connectors_connected": {
+      "count": 11,
+      "method": "参考: 両端接続の p:cxnSp（喪失ではない）"
+    },
+    "charts": {
+      "count": 0,
+      "method": "graphicData uri=chart の数"
+    },
+    "smartart": {
+      "count": 0,
+      "method": "graphicData uri=diagram の数（検証器は SmartArt の文字を欠落として数える）"
+    },
+    "ole_objects": {
+      "count": 0,
+      "method": "p:oleObj の数"
+    },
+    "video_audio": {
+      "count": 0,
+      "method": "a:videoFile と a:audioFile の数"
+    },
+    "master_layout_text_shapes": {
+      "count": 0,
+      "method": "スライドマスタ/レイアウト上の、プレースホルダでない文字入り図形の数（描画には出るがMDには出ない）"
+    }
+  },
+  "loan-ledger.xlsx": {
+    "images": {
+      "count": 0,
+      "method": "描画パーツ上の xdr:pic の数（画像は出力されない）"
+    },
+    "media_files": {
+      "count": 0,
+      "method": "xl/media/ 配下のファイル数"
+    },
+    "charts": {
+      "count": 0,
+      "method": "描画パーツ上の graphicData uri=chart の数"
+    },
+    "drawing_text_shapes": {
+      "count": 0,
+      "method": "描画パーツ上の文字入り図形 xdr:sp の数（図形内の文字は出力されない）"
+    },
+    "empty_filled_cells": {
+      "count": 0,
+      "method": "値・数式の無いセルのうち solid 塗りの書式を持つもの（変換器は値のある行だけ出すため塗りが消える）"
+    },
+    "data_validations": {
+      "count": 0,
+      "method": "dataValidation 要素の数（選択肢リスト等は出力されない）",
+      "list_type": 0
+    },
+    "conditional_formats": {
+      "count": 0,
+      "method": "conditionalFormatting 要素の数（条件付き書式の見た目は出力されない）"
+    },
+    "print_titles": {
+      "count": 0,
+      "method": "定義名 _xlnm.Print_Titles の数（印刷タイトル行/列）"
+    }
+  },
+  "numbering.docx": {
+    "images": {
+      "count": 0,
+      "method": "本文・ヘッダ/フッタ・脚注・コメント内の a:blip と v:imagedata の数（画像内の文字は出力されない。代替テキストも現状は出していない）"
+    },
+    "media_files": {
+      "count": 0,
+      "method": "word/media/ 配下のファイル数"
+    },
+    "charts": {
+      "count": 0,
+      "method": "graphicData uri=chart の数（グラフ内の文字・数値は出力されない）"
+    },
+    "smartart": {
+      "count": 0,
+      "method": "graphicData uri=diagram の数（SmartArt 内の文字は出力されない）"
+    },
+    "ole_objects": {
+      "count": 0,
+      "method": "o:OLEObject の数"
+    },
+    "video": {
+      "count": 0,
+      "method": "wp15:webVideoPr（オンラインビデオ）と a:videoFile の数"
+    },
+    "unsupported_numbering": {
+      "count": 1,
+      "method": "変換器が採番ラベルを再現できなかった段落数（書式別内訳あり。MD に変換器注記あり）",
+      "by_format": {
+        "ganada": 1
+      }
+    },
+    "fields_without_result": {
+      "count": 1,
+      "method": "結果テキストの無いフィールド（fldChar begin〜end で separate 後に文字が無いもの、文字の無い fldSimple）。命令の種類別内訳あり",
+      "by_type": {
+        "SEQ": 1
+      }
+    },
+    "unanchored_comments": {
+      "count": 1,
+      "method": "本文中に commentReference も commentRangeStart も無く、末尾『アンカー不明』に置いたコメント数",
+      "ids": [
+        "4"
+      ]
+    }
+  },
+  "requirements.docx": {
+    "images": {
+      "count": 0,
+      "method": "本文・ヘッダ/フッタ・脚注・コメント内の a:blip と v:imagedata の数（画像内の文字は出力されない。代替テキストも現状は出していない）"
+    },
+    "media_files": {
+      "count": 0,
+      "method": "word/media/ 配下のファイル数"
+    },
+    "charts": {
+      "count": 0,
+      "method": "graphicData uri=chart の数（グラフ内の文字・数値は出力されない）"
+    },
+    "smartart": {
+      "count": 0,
+      "method": "graphicData uri=diagram の数（SmartArt 内の文字は出力されない）"
+    },
+    "ole_objects": {
+      "count": 0,
+      "method": "o:OLEObject の数"
+    },
+    "video": {
+      "count": 0,
+      "method": "wp15:webVideoPr（オンラインビデオ）と a:videoFile の数"
+    },
+    "unsupported_numbering": {
+      "count": 0,
+      "method": "変換器が採番ラベルを再現できなかった段落数（書式別内訳あり。MD に変換器注記あり）",
+      "by_format": {}
+    },
+    "fields_without_result": {
+      "count": 0,
+      "method": "結果テキストの無いフィールド（fldChar begin〜end で separate 後に文字が無いもの、文字の無い fldSimple）。命令の種類別内訳あり",
+      "by_type": {}
+    },
+    "unanchored_comments": {
+      "count": 0,
+      "method": "本文中に commentReference も commentRangeStart も無く、末尾『アンカー不明』に置いたコメント数",
+      "ids": []
+    }
+  },
+  "requirements.xlsx": {
+    "images": {
+      "count": 0,
+      "method": "描画パーツ上の xdr:pic の数（画像は出力されない）"
+    },
+    "media_files": {
+      "count": 0,
+      "method": "xl/media/ 配下のファイル数"
+    },
+    "charts": {
+      "count": 0,
+      "method": "描画パーツ上の graphicData uri=chart の数"
+    },
+    "drawing_text_shapes": {
+      "count": 0,
+      "method": "描画パーツ上の文字入り図形 xdr:sp の数（図形内の文字は出力されない）"
+    },
+    "empty_filled_cells": {
+      "count": 8,
+      "method": "値・数式の無いセルのうち solid 塗りの書式を持つもの（変換器は値のある行だけ出すため塗りが消える）"
+    },
+    "data_validations": {
+      "count": 0,
+      "method": "dataValidation 要素の数（選択肢リスト等は出力されない）",
+      "list_type": 0
+    },
+    "conditional_formats": {
+      "count": 0,
+      "method": "conditionalFormatting 要素の数（条件付き書式の見た目は出力されない）"
+    },
+    "print_titles": {
+      "count": 1,
+      "method": "定義名 _xlnm.Print_Titles の数（印刷タイトル行/列）"
+    }
+  }
+}

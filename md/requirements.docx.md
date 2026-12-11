@@ -1,4 +1,4 @@
-<!-- forge-md 1.0 | source: requirements.docx | type: docx | sha256: 60249088b6f92510 -->
+<!-- forge-md 1.1 | source: requirements.docx | type: docx | sha256: 60249088b6f92510 -->
 > 【変換器】このファイルは元資料の忠実な文字起こしである。要約・言い換え・補完はしていない。原文以外の可視文言は『> 【変換器】』行と『〔…〕』見出しだけ。出所は <!-- src: --> コメント。
 
 <!-- src: requirements.docx | 段落1 -->
@@ -51,16 +51,16 @@
 <!-- src: requirements.docx | 段落14 -->
 現在、備品の貸出は総務部管理の共有スプレッドシートと紙の貸出簿で運用されている。拠点ごとに台帳が分かれているため、他拠点の在庫が分からず、同じ物品を重複して購入するケースが年数件発生している。また、返却期限を過ぎても督促が担当者の手作業に依存しており、延滞が1か月以上放置された事例もあった。棚卸しの際には物品の所在確認に毎回2週間程度を要している。
 
-<!-- src: requirements.docx | 段落15 -->
+<!-- src: requirements.docx | 段落15 | bullet="\uf0b7" numId=1 ilvl=0 @L1 -->
 - 台帳が拠点ごとに分散し、全社の在庫・所在が把握できない
 
-<!-- src: requirements.docx | 段落16 -->
+<!-- src: requirements.docx | 段落16 | bullet="\uf0b7" numId=1 ilvl=0 @L1 -->
 - 予約の重複や貸出簿への記入漏れにより、当日になって借りられないことがある
 
-<!-- src: requirements.docx | 段落17 -->
+<!-- src: requirements.docx | 段落17 | bullet="\uf0b7" numId=1 ilvl=0 @L1 -->
 - 延滞督促・棚卸しが手作業で、総務部の負荷が大きい
 
-<!-- src: requirements.docx | 段落18 -->
+<!-- src: requirements.docx | 段落18 | bullet="\uf0b7" numId=1 ilvl=0 @L1 -->
 - 利用実績が集計できず、購入・廃棄の判断材料がない
 
 <!-- src: requirements.docx | 段落19 -->
@@ -72,16 +72,16 @@
 <!-- src: requirements.docx | 段落21 -->
 ## 1.4 関連資料
 
-<!-- src: requirements.docx | 段落22 -->
+<!-- src: requirements.docx | 段落22 | bullet="\uf0b7" numId=1 ilvl=0 @L1 -->
 - 要件一覧・画面項目一覧(requirements.xlsx、本書と同版)
 
-<!-- src: requirements.docx | 段落23 -->
+<!-- src: requirements.docx | 段落23 | bullet="\uf0b7" numId=1 ilvl=0 @L1 -->
 - 業務フロー図(flow.png)
 
-<!-- src: requirements.docx | 段落24 -->
+<!-- src: requirements.docx | 段落24 | bullet="\uf0b7" numId=1 ilvl=0 @L1 -->
 - 社内備品管理規程(総務部、2024年4月改定)
 
-<!-- src: requirements.docx | 段落25 -->
+<!-- src: requirements.docx | 段落25 | bullet="\uf0b7" numId=1 ilvl=0 @L1 -->
 - 情報セキュリティ基本方針(情報システム部)
 
 <!-- src: requirements.docx | 段落26 -->
@@ -163,19 +163,19 @@
 <!-- src: requirements.docx | 段落45 -->
 以下のタイミングでメール通知を行う。通知文面はテンプレートとして管理し、システム管理者が変更できること。
 
-<!-- src: requirements.docx | 段落46 -->
+<!-- src: requirements.docx | 段落46 | bullet="\uf0b7" numId=1 ilvl=0 @L1 -->
 - 申請受付・承認・否認・自動取消のとき(利用者宛)
 
-<!-- src: requirements.docx | 段落47 -->
+<!-- src: requirements.docx | 段落47 | bullet="\uf0b7" numId=1 ilvl=0 @L1 -->
 - 承認依頼および承認督促のとき(部門長宛)
 
-<!-- src: requirements.docx | 段落48 -->
+<!-- src: requirements.docx | 段落48 | bullet="\uf0b7" numId=1 ilvl=0 @L1 -->
 - 返却日が近づいたとき、適切なタイミングでリマインドを送信する(利用者宛)
 
-<!-- src: requirements.docx | 段落49 -->
+<!-- src: requirements.docx | 段落49 | bullet="\uf0b7" numId=1 ilvl=0 @L1 -->
 - 延滞が発生したとき(利用者宛、3日を超えた場合は部門長にも写しを送る)
 
-<!-- src: requirements.docx | 段落50 -->
+<!-- src: requirements.docx | 段落50 | bullet="\uf0b7" numId=1 ilvl=0 @L1 -->
 - 棚卸しの確認依頼のとき(借用者宛)
 
 <!-- src: requirements.docx | 段落51 -->
@@ -281,19 +281,19 @@
 <!-- src: requirements.docx | 段落74 -->
 # 11. 前提・制約
 
-<!-- src: requirements.docx | 段落75 -->
+<!-- src: requirements.docx | 段落75 | bullet="\uf0b7" numId=1 ilvl=0 @L1 -->
 - 人事システムとの社員情報連携は日次バッチ(CSV)とする
 
-<!-- src: requirements.docx | 段落76 -->
+<!-- src: requirements.docx | 段落76 | bullet="\uf0b7" numId=1 ilvl=0 @L1 -->
 - 会計システムとの連携は行わず、備品コードによる手動突合とする
 
-<!-- src: requirements.docx | 段落77 -->
+<!-- src: requirements.docx | 段落77 | bullet="\uf0b7" numId=1 ilvl=0 @L1 -->
 - QRコードラベルと窓口用リーダーは総務部が調達する
 
-<!-- src: requirements.docx | 段落78 -->
+<!-- src: requirements.docx | 段落78 | bullet="\uf0b7" numId=1 ilvl=0 @L1 -->
 - 稼働開始は2027年4月を目標とし、2027年2月から本社で先行試行する
 
-<!-- src: requirements.docx | 段落79 -->
+<!-- src: requirements.docx | 段落79 | bullet="\uf0b7" numId=1 ilvl=0 @L1 -->
 - 予算は総務部の業務改善予算の範囲内とし、詳細は別途見積による
 
 <!-- src: requirements.docx | 段落80 -->

@@ -3,19 +3,21 @@
 
 使い方: python3 tools/forge_md.py [--src sample] [--out md] [--images]
   --images  pptx を soffice+pdftoppm でスライド画像化（無ければ MD に未生成と明記）
+喪失レポート: <out>/_loss.json と標準出力の要約（forge/loss.py。MD本文には入れない）
 """
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from forge import docx_md, pptx_md, xlsx_md  # noqa: E402
+from forge import docx_md, loss, pptx_md, xlsx_md  # noqa: E402
 from forge.markup import front_matter, note, src  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-CONVERTERS = {".docx": docx_md.convert, ".xlsx": xlsx_md.convert}
+CONVERTERS = {".xlsx": xlsx_md.convert}
 
 
 def convert_image(path: Path, transcript: Path) -> str:
@@ -41,9 +43,15 @@ def main() -> int:
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     n = 0
+    losses = {}
     for p in sorted(args.src.iterdir()):
+        if p.name.startswith("."):  # AppleDouble (._*) など隠しファイルは対象外
+            continue
         ext = p.suffix.lower()
-        if ext in CONVERTERS:
+        stats = None
+        if ext == ".docx":
+            text, stats = docx_md.convert_with_stats(p)
+        elif ext in CONVERTERS:
             text = CONVERTERS[ext](p)
         elif ext == ".pptx":
             text = pptx_md.convert(p, args.out / "slide-images" if args.images else None)
@@ -55,7 +63,14 @@ def main() -> int:
         dest.write_text(text, encoding="utf-8")
         print(f"{p.name} -> {dest}")
         n += 1
+        items = loss.report(p, stats)
+        if items is not None:
+            losses[p.name] = items
     print(f"{n} files")
+    (args.out / "_loss.json").write_text(json.dumps(losses, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"喪失レポート（数えた範囲。0 は『数えた範囲では無い』の意味）-> {args.out / '_loss.json'}")
+    for name, items in losses.items():
+        print("  " + loss.summary_line(name, items))
     return 0
 
 

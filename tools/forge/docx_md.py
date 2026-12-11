@@ -1,30 +1,56 @@
-"""docx -> 忠実MD。本文を文書順に、見出し階層・段落・表・ヘッダ/フッタ・脚注・コメントを保持する。"""
+"""docx -> 忠実MD。本文を文書順に、見出し階層・段落・表・ヘッダ/フッタ・脚注・コメントを保持する。
+
+自動採番（docx_numbering.py で再現）:
+- 採番ラベルは段落本文の先頭に描画どおり置く（見出しは `## 3.2 本文`）。ラベルとの区切りは
+  suff=tab/space なら半角空白1つ、nothing なら無し。記号箇条書き(bullet)は `- ` とし記号は出所に残す。
+- 出所コメントに申告: `num="3.2" numId=5 ilvl=1 @L1`（@L=出所コメント以降のブロック内の行番号、
+  表セルは `@L3C2P1` = 行・列・セル内の <br> 区切りの何番目か）。bullet は `bullet="\\uf0b7" …`、未対応書式は `num?=書式 …`。
+- カウンタ列: 本文（表セル内を含む）で1本、本文中テキストボックス群で1本、
+  コメント本文で1本、付随パーツ（ヘッダ・フッタ・脚注・文末脚注）はパーツごとに1本。
+  Word/LibreOffice が別ストーリーをどう数えるかは PDF 照合で確かめる対象（近似）。
+コメント: commentReference のある段落（無ければ commentRangeStart の段落）の直後に置く。
+  表内の段落なら表の直後（行・列を明記）。特定できないものだけ末尾に「アンカー不明」。
+"""
 from __future__ import annotations
 
 import re
 import zipfile
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Dict, List, Optional
 
 from lxml import etree
 
-from .markup import cell_text, front_matter, md_table, note, src, struct_heading
+from . import docx_numbering as numbering
+from .markup import cell_text, front_matter, md_table, note, one_line, src, struct_heading
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 MC = "http://schemas.openxmlformats.org/markup-compatibility/2006"
 NS = {"w": W, "mc": MC}
+FALLBACK = f"{{{MC}}}Fallback"
+ANCHOR_TEXT_MAX = 60
 
 
 def _q(tag: str) -> str:
     return f"{{{W}}}{tag}"
 
 
-def _in(el, tag: str) -> bool:
-    return any(a.tag == tag for a in el.iterancestors())
+def _in_fallback(el) -> bool:
+    return any(a.tag == FALLBACK for a in el.iterancestors())
+
+
+def _in_txbx(el, stop=None) -> bool:
+    for a in el.iterancestors():
+        if a is stop:
+            return False
+        if a.tag == _q("txbxContent"):
+            return True
+    return False
 
 
 def _own_text(p) -> str:
     """段落自身のテキスト。テキストボックス内・mc:Fallback 内の文字は含めない。"""
-    skip = (_q("txbxContent"), f"{{{MC}}}Fallback")
+    skip = (_q("txbxContent"), FALLBACK)
     out = []
     for el in p.iter(_q("t"), _q("tab"), _q("br")):
         nested = False
@@ -42,13 +68,12 @@ def _own_text(p) -> str:
 
 def _paras(el):
     """el 配下の段落。mc:Fallback 内（Choice と同内容の互換用コピー）は除く。"""
-    fb = f"{{{MC}}}Fallback"
-    return [p for p in el.iter(_q("p")) if not any(a.tag == fb for a in p.iterancestors())]
+    return [p for p in el.iter(_q("p")) if not _in_fallback(p)]
 
 
 def _textboxes(p):
     return [tb for tb in p.iter(_q("txbxContent"))
-            if not any(a.tag == f"{{{MC}}}Fallback" for a in tb.iterancestors())
+            if not _in_fallback(tb)
             and not any(a.tag == _q("txbxContent") for a in tb.iterancestors())]
 
 
@@ -72,17 +97,78 @@ def _style_names(z: zipfile.ZipFile) -> dict:
             for s in root.iter(_q("style")) if s.find(_q("name")) is not None}
 
 
-def _is_list(p, styles: dict) -> bool:
-    ppr = p.find(_q("pPr"))
-    if ppr is None:
+# ------------------------------------------------------------------ 段落の描画と申告
+@dataclass
+class Stats:
+    numbered: int = 0
+    bullets: int = 0
+    unsupported: List[str] = field(default_factory=list)   # 「書式 @ 位置」
+    comments_total: int = 0
+    comments_anchored: int = 0
+    comments_unanchored: List[str] = field(default_factory=list)
+
+
+@dataclass
+class Block:
+    """出所コメント1つに続く行の塊。申告(@L..)の行番号はこのブロック内の 1 始まり。"""
+    lines: List[str] = field(default_factory=list)
+    decls: List[str] = field(default_factory=list)
+
+    def render(self, fname: str, locator: str) -> List[str]:
+        loc = locator + (" | " + " ; ".join(self.decls) if self.decls else "")
+        return [src(fname, loc)] + self.lines
+
+
+def _labelled(text: str, res: Optional[numbering.Result]) -> str:
+    if res is not None and res.kind == "number":
+        return res.label + (res.suffix if text else "") + text
+    return text
+
+
+def _unsupported_note(res: numbering.Result, where: str, stats: Stats) -> str:
+    stats.unsupported.append(f"{res.fmt} @ {where}")
+    return note(f"採番ラベル未再現: 書式 {res.fmt} は未対応（numId={res.num_id} ilvl={res.ilvl}）。"
+                "描画では番号が付くが、このMDには無い")
+
+
+def _count(res: Optional[numbering.Result], stats: Stats):
+    if res is None:
+        return
+    if res.kind == "number":
+        stats.numbered += 1
+    elif res.kind == "bullet":
+        stats.bullets += 1
+
+
+def _add_para(block: Block, p, res, stats: Stats, where: str, styles: dict,
+              prefix: str = "", headings: bool = True) -> bool:
+    """段落を block に追記。出力したら True。空段落でも採番ラベルがあれば出す（描画される文字のため）。"""
+    text = _own_text(p).strip()
+    if not text and (res is None or res.kind not in ("number", "unsupported")):
         return False
-    st = ppr.find(_q("pStyle"))
-    name = styles.get(st.get(_q("val")), "") if st is not None else ""
-    return ppr.find(_q("numPr")) is not None or name.lower().startswith(("list", "リスト"))
+    _count(res, stats)
+    if res is not None and res.kind == "unsupported":
+        block.lines.append(_unsupported_note(res, where, stats))
+    lvl = _heading_level(p, styles) if headings else 0
+    body = _labelled(text, res)
+    if lvl:
+        line = f"{'#' * min(lvl, 6)} {body}"
+    elif res is not None and res.kind == "bullet":
+        line = f"{prefix}- {body}"
+    else:
+        line = f"{prefix}{body}"
+    first = sum(l.count("\n") + 1 for l in block.lines) + 1   # 本文に改行があっても印字行で数える
+    block.lines.append(line)
+    decl = res.declaration(f"L{first}") if res is not None else None
+    if decl:
+        block.decls.append(decl)
+    return True
 
 
-def _table_rows(tbl) -> tuple[list[list[str]], list[str]]:
-    rows, merges = [], []
+# ------------------------------------------------------------------ 表
+def _table(tbl, num_body, num_tb, stats: Stats, where: str) -> Block:
+    block = Block()
+    rows, merges, decls, notes = [], [], [], []
     for ri, tr in enumerate(tbl.findall(_q("tr")), 1):
         row = []
         for ci, tc in enumerate(tr.findall(_q("tc")), 1):
@@ -93,8 +179,24 @@ def _table_rows(tbl) -> tuple[list[list[str]], list[str]]:
                 span = int(gs.get(_q("val"))) if gs is not None else 1
                 v = tcpr.find(_q("vMerge"))
                 vm = None if v is None else (v.get(_q("val")) or "continue")
-            paras = [_own_text(p) for p in _paras(tc)]
-            row.append(cell_text("\n".join(t for t in paras if t != "") if any(paras) else ""))
+            md_col = len(row) + 1
+            line_no = 1 if ri == 1 else ri + 1   # 2行目はGFMの区切り行
+            texts = []
+            for p in _paras(tc):
+                res = (num_tb if _in_txbx(p, tc) else num_body).next(p)
+                text = _own_text(p)
+                if text == "" and (res is None or res.kind not in ("number", "unsupported")):
+                    continue
+                _count(res, stats)
+                seg = sum(t.count("\n") + 1 for t in texts) + 1   # セル内で <br> 区切りの何番目から始まるか
+                texts.append(_labelled(text, res))
+                decl = res.declaration(f"L{line_no}C{md_col}P{seg}") if res is not None else None
+                if decl:
+                    decls.append(decl)
+                if res is not None:
+                    if res.kind == "unsupported":
+                        notes.append(_unsupported_note(res, f"{where} 行{ri}列{ci}", stats))
+            row.append(cell_text("\n".join(texts)))
             if span > 1:
                 merges.append(f"行{ri}列{ci}: 横{span}セル結合")
                 row += [""] * (span - 1)
@@ -103,9 +205,105 @@ def _table_rows(tbl) -> tuple[list[list[str]], list[str]]:
             elif vm == "continue":
                 merges.append(f"行{ri}列{ci}: 縦結合の続き（空）")
         rows.append(row)
-    return rows, merges
+    block.lines += md_table(rows)
+    if merges:
+        block.lines.append(note("結合セル: " + "; ".join(merges)))
+    block.lines += notes
+    block.decls = decls
+    return block
 
 
+def _cell_of(p, tbl) -> str:
+    """表 tbl 内の段落 p の位置（行・列。入れ子表は外側の表のセル）。"""
+    tc = tr = None
+    for a in p.iterancestors():
+        if a.tag == _q("tc"):
+            tc = a
+        elif a.tag == _q("tr"):
+            tr = a
+        if a is tbl:
+            break
+    if tc is None or tr is None:
+        return ""
+    return f"行{list(tbl.findall(_q('tr'))).index(tr) + 1}列{list(tr.findall(_q('tc'))).index(tc) + 1}"
+
+
+# ------------------------------------------------------------------ コメント
+@dataclass
+class Comment:
+    cid: str
+    author: str
+    date: str
+    paras: list
+    anchor_text: str = ""
+
+
+def _comments(z: zipfile.ZipFile) -> Dict[str, Comment]:
+    if "word/comments.xml" not in z.namelist():
+        return {}
+    root = etree.fromstring(z.read("word/comments.xml"))
+    out = {}
+    for c in root.findall(_q("comment")):
+        cid = c.get(_q("id"))
+        out[cid] = Comment(cid, c.get(_q("author")) or "作者不明", c.get(_q("date")) or "日時なし", _paras(c))
+    return out
+
+
+def _anchor_index(body, comments: Dict[str, Comment]) -> dict:
+    """段落要素 -> その段落の直後に置くコメントid列。対象範囲の文字列も comments に記入する。"""
+    ref_p, start_p, buf, open_ids = {}, {}, {}, []
+    for el in body.iter():
+        if _in_fallback(el):
+            continue
+        tag = el.tag
+        if tag == _q("commentRangeStart"):
+            cid = el.get(_q("id"))
+            open_ids.append(cid)
+            buf[cid] = []
+            p = next((a for a in el.iterancestors() if a.tag == _q("p")), None)
+            if p is not None:
+                start_p.setdefault(cid, p)
+        elif tag == _q("commentRangeEnd"):
+            cid = el.get(_q("id"))
+            if cid in open_ids:
+                open_ids.remove(cid)
+        elif tag == _q("commentReference"):
+            p = next((a for a in el.iterancestors() if a.tag == _q("p")), None)
+            if p is not None:
+                ref_p.setdefault(el.get(_q("id")), p)
+        elif tag == _q("p") and open_ids:
+            for cid in open_ids:
+                if buf[cid]:
+                    buf[cid].append("\n")
+        elif tag in (_q("t"), _q("tab")) and open_ids:
+            s = (el.text or "") if tag == _q("t") else "\t"
+            for cid in open_ids:
+                buf[cid].append(s)
+    index: dict = {}   # キーは段落要素そのもの（lxml のプロキシを生かしておくため id() は使わない）
+    for cid, c in comments.items():
+        c.anchor_text = "".join(buf.get(cid, []))
+        p = ref_p.get(cid)
+        if p is None:
+            p = start_p.get(cid)
+        if p is not None:
+            index.setdefault(p, []).append(cid)
+    return index
+
+
+def _comment_block(c: Comment, fname: str, where: str, num: numbering.Numberer,
+                   stats: Stats, styles: dict) -> List[str]:
+    t = c.anchor_text.strip()
+    rng = (t[:ANCHOR_TEXT_MAX] + f"…（全{len(t)}字）") if len(t) > ANCHOR_TEXT_MAX else t
+    block = Block()
+    span = f"対象範囲=「{one_line(rng)}」" if rng else "対象範囲なし"
+    block.lines.append(note(f"コメント id={c.cid} 作者={c.author} 日時={c.date} 対象={where} {span}"
+                            "（以下、コメント本文を原文のまま引用）"))
+    for p in c.paras:
+        _add_para(block, p, num.next(p), stats, f"コメントid={c.cid}", styles, prefix="> ", headings=False)
+    return block.render(fname, f"word/comments.xml コメントid={c.cid}") + [""]
+
+
+# ------------------------------------------------------------------ 本文
 def _blocks(parent):
     """本文直下の段落・表。コンテンツコントロール(w:sdt: 目次・表紙等)の中身も文書順に展開する。"""
     for el in parent:
@@ -117,63 +315,128 @@ def _blocks(parent):
             yield el
 
 
-def convert(path: Path) -> str:
+class _Doc:
+    def __init__(self, z: zipfile.ZipFile, fname: str):
+        self.z, self.fname = z, fname
+        self.styles = _style_names(z)
+        self.defs = numbering.load(z)
+        self.num_body = numbering.Numberer(self.defs)
+        self.num_tb = numbering.Numberer(self.defs)
+        self.num_cm = numbering.Numberer(self.defs)
+        self.stats = Stats()
+        self.comments = _comments(z)
+        self.stats.comments_total = len(self.comments)
+        self.placed: set = set()
+        self.n_p = self.n_t = 0
+        self.last = "本文先頭"   # 直前に出したブロックの位置（空段落アンカーの説明用）
+        self.emitted: set = set()  # 出力した本文段落（要素そのもの）
+
+    def body(self, body) -> List[str]:
+        index = _anchor_index(body, self.comments)
+        out = []
+        for el in _blocks(body):
+            if el.tag == _q("p"):
+                out += self._paragraph(el)
+            elif el.tag == _q("tbl"):
+                self.n_t += 1
+                where = f"表{self.n_t}"
+                out += _table(el, self.num_body, self.num_tb, self.stats, where).render(self.fname, where)
+                out.append("")
+                self.last = where
+            else:
+                continue
+            for p in _paras(el):
+                for cid in index.get(p, []):
+                    if cid not in self.placed:
+                        out += self._place(cid, self._where(p, el))
+        return out
+
+    def _paragraph(self, el) -> List[str]:
+        out = []
+        block = Block()
+        res = self.num_body.next(el)
+        if _add_para(block, el, res, self.stats, f"段落{self.n_p + 1}", self.styles):
+            self.n_p += 1
+            self.emitted.add(el)
+            self.last = f"段落{self.n_p}"
+            out += block.render(self.fname, self.last) + [""]
+        for k, tb in enumerate(_textboxes(el), 1):
+            tblock = Block([note("テキストボックス内の文字（本文の流れとは別の図形）")])
+            for q in _paras(tb):
+                _add_para(tblock, q, self.num_tb.next(q), self.stats,
+                          f"段落{self.n_p}内のテキストボックス{k}", self.styles, prefix="> ", headings=False)
+            out += tblock.render(self.fname, f"段落{self.n_p}内のテキストボックス{k}") + [""]
+        return out
+
+    def _where(self, p, top) -> str:
+        if top.tag == _q("tbl"):
+            return f"表{self.n_t} {_cell_of(p, top)}の段落"
+        if p is not top:
+            return f"段落{self.n_p}内のテキストボックス"
+        if p in self.emitted:
+            return self.last
+        return f"空段落（{self.last}の直後）"
+
+    def _place(self, cid: str, where: str) -> List[str]:
+        self.placed.add(cid)
+        self.stats.comments_anchored += 1
+        return _comment_block(self.comments[cid], self.fname, where, self.num_cm, self.stats, self.styles)
+
+    def unanchored(self) -> List[str]:
+        rest = [cid for cid in self.comments if cid not in self.placed]
+        if not rest:
+            return []
+        out = [struct_heading("アンカー不明のコメント")]
+        refs = _refs_in_parts(self.z)
+        for cid in rest:
+            part = refs.get(cid)
+            why = f"本文には参照が無く {part} 内に参照あり（付随パーツ内の位置づけは未対応）" if part \
+                else "本文・付随パーツのどこにも参照が無い"
+            self.stats.comments_unanchored.append(cid)
+            out += _comment_block(self.comments[cid], self.fname, f"アンカー不明（{why}）",
+                                  self.num_cm, self.stats, self.styles)
+        return out
+
+    def extras(self) -> List[str]:
+        out = []
+        parts = [n for n in sorted(self.z.namelist())
+                 if re.match(r"word/(header|footer|footnotes|endnotes)\d*\.xml$", n)]
+        for name in parts:
+            root = etree.fromstring(self.z.read(name))
+            num = numbering.Numberer(self.defs)
+            blocks, i = [], 0
+            for p in _paras(root):
+                block = Block()
+                if _add_para(block, p, num.next(p), self.stats, f"{name} 段落{i + 1}", self.styles,
+                             headings=False):
+                    i += 1
+                    blocks += block.render(self.fname, f"{name} 段落{i}") + [""]
+            if blocks:
+                out.append(struct_heading(f"付随パーツ: {name}"))
+                out += blocks
+        return out
+
+
+def _refs_in_parts(z: zipfile.ZipFile) -> Dict[str, str]:
+    out = {}
+    for n in sorted(z.namelist()):
+        if re.match(r"word/(header|footer|footnotes|endnotes)\d*\.xml$", n):
+            for r in etree.fromstring(z.read(n)).iter(_q("commentReference"), _q("commentRangeStart")):
+                out.setdefault(r.get(_q("id")), n)
+    return out
+
+
+def convert_with_stats(path: Path):
+    """(MD文字列, Stats)。Stats は喪失レポート（forge/loss.py）が使う。"""
     z = zipfile.ZipFile(path)
-    styles = _style_names(z)
+    doc = _Doc(z, path.name)
     body = etree.fromstring(z.read("word/document.xml")).find(_q("body"))
     out = front_matter(path, "docx")
-    n_p = n_t = 0
-    for el in _blocks(body):
-        if el.tag == _q("p"):
-            text = _own_text(el)
-            boxes = _textboxes(el)
-            if text.strip():
-                n_p += 1
-                out.append(src(path.name, f"段落{n_p}"))
-                lvl = _heading_level(el, styles)
-                if lvl:
-                    out.append(f"{'#' * min(lvl, 6)} {text.strip()}")
-                elif _is_list(el, styles):
-                    out.append(f"- {text.strip()}")
-                else:
-                    out.append(text.strip())
-                out.append("")
-            for k, tb in enumerate(boxes, 1):
-                out.append(src(path.name, f"段落{n_p}内のテキストボックス{k}"))
-                out.append(note("テキストボックス内の文字（本文の流れとは別の図形）"))
-                for q in _paras(tb):
-                    t = _own_text(q).strip()
-                    if t:
-                        out.append(f"> {t}")
-                out.append("")
-        elif el.tag == _q("tbl"):
-            n_t += 1
-            rows, merges = _table_rows(el)
-            out.append(src(path.name, f"表{n_t}"))
-            out += md_table(rows)
-            if merges:
-                out.append(note("結合セル: " + "; ".join(merges)))
-            out.append("")
-    out += _extras(z, path.name)
-    return "\n".join(out).rstrip() + "\n"
+    out += doc.body(body)
+    out += doc.extras()
+    out += doc.unanchored()
+    return "\n".join(out).rstrip() + "\n", doc.stats
 
 
-def _extras(z: zipfile.ZipFile, fname: str) -> list[str]:
-    out = []
-    parts = [n for n in sorted(z.namelist())
-             if re.match(r"word/(header|footer|footnotes|endnotes|comments)\d*\.xml$", n)]
-    for name in parts:
-        root = etree.fromstring(z.read(name))
-        texts = []
-        for p in _paras(root):
-            t = _own_text(p).strip()
-            if t:
-                texts.append(t)
-        if not texts:
-            continue
-        out.append(struct_heading(f"付随パーツ: {name}"))
-        for i, t in enumerate(texts, 1):
-            out.append(src(fname, f"{name} 段落{i}"))
-            out.append(t)
-            out.append("")
-    return out
+def convert(path: Path) -> str:
+    return convert_with_stats(path)[0]
