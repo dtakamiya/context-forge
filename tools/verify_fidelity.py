@@ -9,6 +9,9 @@
   断片数 / 一致 / 欠落 / カバレッジ% / 順序逆転(docx・xlsx本文のみ) /
   変換器が足した行数(『> 【変換器】』行と『〔…〕』見出し) /
   原文にもMD構文にも由来しない残余文字数（= 無印の余分な追加の疑い）
+xlsx はセル値・コメント・数式に加え、データ検証の式/入力・エラーメッセージと条件付き書式の
+式/対象文字列も断片にする（変換器はこれらを変換器行の外に原文引用する規約なので、可視本文で
+そのまま照合できる。塗り・印刷タイトル等の書式の事実はテキスト断片ではないため見ていない）。
 docx の自動採番ラベルは XML に無い文字のため、出所コメントの申告（num="…" @L…）どおりの位置にあるものだけ
 残余から除く（採番の正しさは保証しない）。--pdf で LibreOffice の描画文字と照合する（無ければ理由つきでスキップ）。
 検証できないこと:
@@ -96,8 +99,17 @@ def _sheet_paths(z):
     return out
 
 
+def _decode_ooxml(text):
+    """`_x000a_` 形式の OOXML 文字エスケープを戻す（データ検証の属性値の改行等）。"""
+    return re.sub(r"_x([0-9A-Fa-f]{4})_", lambda m: chr(int(m.group(1), 16)), text or "")
+
+
 def extract_xlsx(path):
-    """[(座標つきキー, 値文字列, 種別)]。種別: str / num。コメントも断片に含める。"""
+    """[(座標つきキー, 値文字列, 種別)]。種別: str / num / formula / aux。
+
+    aux はデータ検証・条件付き書式の原文文字列（式・メッセージ・対象文字列）。
+    シート末尾に置かれるため順序逆転の対象にはしないが、欠落・余分の対象にはする。
+    """
     z = zipfile.ZipFile(path)
     sst = _shared(z)
     frags = []
@@ -122,6 +134,15 @@ def extract_xlsx(path):
                 continue
             if val is not None and val.strip() != "":
                 frags.append((f"{name}!{c.get('r')}", val, kind))
+        for dv in root.iter(S + "dataValidation"):
+            texts = [(dv.find(S + f).text if dv.find(S + f) is not None else None)
+                     for f in ("formula1", "formula2")]
+            texts += [dv.get(a) for a in ("promptTitle", "prompt", "errorTitle", "error")]
+            frags += [(f"{name}!(dataValidation)", t, "aux") for t in map(_decode_ooxml, texts) if t.strip()]
+        for r in root.iter(S + "cfRule"):
+            texts = [r.get("text")] + [f.text for f in r.findall(S + "formula")]
+            frags += [(f"{name}!(conditionalFormatting)", t, "aux")
+                      for t in map(_decode_ooxml, texts) if t.strip()]
         rels_p = sp.replace("worksheets/", "worksheets/_rels/") + ".rels"
         if rels_p in z.namelist():
             for r in ET.fromstring(z.read(rels_p)):
@@ -244,17 +265,24 @@ def strip_declared_labels(text):
 
 def split_md(text, kind):
     """(可視本文, 変換器行数)。コメントと変換器文言を除く。"""
+    if kind == "xlsx":
+        # GFM表の再掲は行単位表現と同内容の表示用重複（出所コメントで明示）。二重に数えない
+        text = re.sub(r"(?m)^<!-- src:.*表（行単位表現の再掲） -->\n(?:> 【変換器】.*\n)?(?:\|.*\n?)+", "", text)
     no_comment = COMMENT_RE.sub("", text)
     n_notes = len(NOTE_RE.findall(no_comment)) + len(STRUCT_RE.findall(no_comment))
     visible = STRUCT_RE.sub("", NOTE_RE.sub("", no_comment))
     if kind == "xlsx":
-        def keep_comment(m):
-            c = re.search(r"コメント\([^)]*\): (.*?)(?:;|$)", m.group(0)[2:-1])
-            return " " + c.group(1) if c else ""
-        visible = XLSX_ROW.sub("", visible)
-        visible = XLSX_COORD.sub("", visible)
-        visible = XLSX_TAG.sub(keep_comment, visible)
-        visible = re.sub(r"\d{4}-\d\d-\d\d(?:T\d\d:\d\d:\d\d)?", "", visible)  # 日付セルのISO表記（元値は座標つき確認で検証）
+        # 固定構文の除去は行表現（と表の再掲）だけに適用する。コメント・データ検証等の
+        # 原文引用に {…} や日付らしい文字列があっても消さないため。
+        date = re.compile(r"\d{4}-\d\d-\d\d(?:T\d\d:\d\d:\d\d)?")  # 日付セルのISO表記（元値は座標つき確認で検証）
+        lines = []
+        for line in visible.split("\n"):
+            if XLSX_ROW.match(line):
+                line = date.sub("", XLSX_TAG.sub("", XLSX_COORD.sub("", XLSX_ROW.sub("", line))))
+            elif line.startswith("| "):
+                line = date.sub("", line)
+            lines.append(line)
+        visible = "\n".join(lines)
     return visible, n_notes
 
 
@@ -306,7 +334,7 @@ def check_one(src: Path, md: Path):
     elif kind == "xlsx":
         cells = extract_xlsx(src)
         frags = [v for _, v, k in cells]
-        strs = [v for _, v, k in cells if k == "str"]
+        strs = [v for _, v, k in cells if k in ("str", "aux")]
         ordered_strs = [v for key, v, k in cells if k == "str" and not key.endswith("(comment)")]
         nums = [v for _, v, k in cells if k == "num"]
         missing, _, residue = match(strs + nums, visible, False)

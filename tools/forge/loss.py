@@ -14,7 +14,7 @@ from typing import Dict, Optional
 
 from lxml import etree
 
-from . import pptx_media
+from . import pptx_media, xlsx_xml
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 A = "http://schemas.openxmlformats.org/drawingml/2006/main"
@@ -204,55 +204,57 @@ def pptx(path: Path, stats=None) -> Dict[str, dict]:
 
 
 # ------------------------------------------------------------------ xlsx
-def _solid_xf(z) -> set:
-    """背景が solid 塗りになるセル書式(cellXfs)の番号。"""
-    if "xl/styles.xml" not in z.namelist():
-        return set()
-    st = etree.fromstring(z.read("xl/styles.xml"))
-    fills = st.find(f"{{{S}}}fills")
-    solid = set()
-    if fills is not None:
-        for i, f in enumerate(fills.findall(f"{{{S}}}fill")):
-            pf = f.find(f"{{{S}}}patternFill")
-            if pf is not None and pf.get("patternType") == "solid":
-                solid.add(i)
-    xfs = st.find(f"{{{S}}}cellXfs")
-    if xfs is None:
-        return set()
-    return {i for i, xf in enumerate(xfs.findall(f"{{{S}}}xf")) if int(xf.get("fillId", "0")) in solid}
-
-
 def xlsx(path: Path) -> Dict[str, dict]:
     z = zipfile.ZipFile(path)
     names = z.namelist()
-    sheets = [etree.fromstring(z.read(n)) for n in names if re.match(r"xl/worksheets/sheet\d+\.xml$", n)]
+    book = xlsx_xml.BookXml(path)
+    sheets = list(book.sheets.values())
     drawings = [etree.fromstring(z.read(n)) for n in names if re.match(r"xl/drawings/drawing\d+\.xml$", n)]
-    solid = _solid_xf(z)
-    empty_fill = 0
-    for sh in sheets:
-        for c in sh.iter(f"{{{S}}}c"):
-            if c.get("s") and int(c.get("s")) in solid and c.find(f"{{{S}}}v") is None \
-                    and c.find(f"{{{S}}}is") is None and c.find(f"{{{S}}}f") is None:
-                empty_fill += 1
+    cells = [c for sh in sheets for c in book.cells(sh).values()]
+    solid = [(c, book.solid_fill_token(c)) for c in cells]
+    solid = [(c, t) for c, t in solid if t]
+    empty_fill = sum(1 for c, _ in solid if book.is_empty(c))
     dv = [d for sh in sheets for d in sh.iter(f"{{{S}}}dataValidation")]
-    wb = etree.fromstring(z.read("xl/workbook.xml"))
-    print_titles = [d for d in wb.iter(f"{{{S}}}definedName") if d.get("name") == "_xlnm.Print_Titles"]
+    cf = [b for sh in sheets for b in sh.iter(f"{{{S}}}conditionalFormatting")]
+    ext = lambda tag: sum(len(list(sh.iter(f"{{{xlsx_xml.X14}}}{tag}"))) for sh in sheets)
+    titles = [d for d in book.defined_names if d["name"] == "_xlnm.Print_Titles"]
     shape_text = sum(1 for d in drawings for sp in d.iter(f"{{{XDR}}}sp")
                      if any((t.text or "").strip() for t in sp.iter(f"{{{A}}}t")))
+    threaded = sum(len(list(etree.fromstring(z.read(n)).iter(
+        "{http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments}threadedComment")))
+        for n in names if re.match(r"xl/threadedComments/.*\.xml$", n))
     return {
         "images": _item(_count(drawings, f"{{{XDR}}}pic"), "描画パーツ上の xdr:pic の数（画像は出力されない）"),
         "media_files": _item(_media(z, "xl/media/"), "xl/media/ 配下のファイル数"),
         "charts": _item(_graphic_uris(drawings)[URI_CHART], "描画パーツ上の graphicData uri=chart の数"),
         "drawing_text_shapes": _item(shape_text, "描画パーツ上の文字入り図形 xdr:sp の数（図形内の文字は出力されない）"),
-        "empty_filled_cells": _item(empty_fill, "値・数式の無いセルのうち solid 塗りの書式を持つもの"
-                                    "（変換器は値のある行だけ出すため塗りが消える）"),
-        "data_validations": _item(len(dv), "dataValidation 要素の数（選択肢リスト等は出力されない）",
-                                  list_type=sum(1 for d in dv if d.get("type") == "list")),
-        "conditional_formats": _item(sum(len(list(sh.iter(f"{{{S}}}conditionalFormatting"))) for sh in sheets),
-                                     "conditionalFormatting 要素の数（条件付き書式の見た目は出力されない）"),
-        "print_titles": _item(len(print_titles), "定義名 _xlnm.Print_Titles の数（印刷タイトル行/列）"),
+        "hyperlinks": _item(sum(len(list(sh.iter(f"{{{S}}}hyperlink"))) for sh in sheets),
+                            "セルハイパーリンクの数（表示文字はセル値として出るが、リンク先は出力されない）"),
+        "threaded_comments": _item(threaded, "スレッドコメント（xl/threadedComments）の数（通常のセルコメントは出力するが、"
+                                   "こちらは未対応）"),
+        "empty_filled_cells": _item(0, "未出力の値なし solid 塗りセル（明示セルのみ。空文字列セルを含む）。"
+                                    "cells は出力済み（行表現のタグ、またはシート末尾の矩形集約）", cells=empty_fill),
+        "default_style_solid_fills": _item(sum(book.default_solid_styles(sh) for sh in sheets),
+                                           "solid 塗りの行・列既定書式の数（セル数ではない。XMLに c 要素の無いセルへの"
+                                           "塗りは出力されない）"),
+        "non_solid_filled_cells": _item(sum(1 for c in cells if book.fill_pattern(c) not in (None, "none", "solid")),
+                                        "solid 以外のパターン塗り（斜線・網掛け等）の明示セル数（塗りは出力されない）"),
+        "fill_colors_without_rrggbb": _item(sum(1 for _, t in solid if not re.match(r"[0-9A-F]{6}", t)),
+                                            "solid 塗りだが RRGGBB に解決できないセル数（theme欠落・システム色・auto等。"
+                                            "元の指定自体はMDに残す）"),
+        "data_validations": _item(ext("dataValidation"), "未出力のデータ検証＝拡張（x14:dataValidation。シート跨ぎリスト等）。"
+                                  "標準の dataValidation は式・メッセージ含め出力済み（output / list_type）",
+                                  output=len(dv), list_type=sum(1 for d in dv if d.get("type") == "list")),
+        "conditional_formats": _item(ext("conditionalFormatting"),
+                                     "未出力の条件付き書式＝拡張（x14:conditionalFormatting）。標準分はルール・式・dxfの"
+                                     "塗り/文字色を出力済みだが評価はしておらず、dxfの罫線等の詳細は要素名のみ"
+                                     "（output_blocks / output_rules）",
+                                     output_blocks=len(cf),
+                                     output_rules=sum(len(b.findall(f"{{{S}}}cfRule")) for b in cf)),
+        "print_titles": _item(0, "未出力の印刷タイトル。output は出力済みの定義名 _xlnm.Print_Titles、"
+                              "print_areas は _xlnm.Print_Area", output=len(titles),
+                              print_areas=sum(1 for d in book.defined_names if d["name"] == "_xlnm.Print_Area")),
     }
-
 
 def report(path: Path, stats=None) -> Optional[Dict[str, dict]]:
     ext = path.suffix.lower()

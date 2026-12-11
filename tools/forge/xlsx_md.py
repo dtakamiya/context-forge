@@ -3,21 +3,38 @@
 設計判断: シートは帳票レイアウト（結合・飾り行・注記）が多く、機械的に1枚のGFM表へ
 変換すると意味が壊れる。よって「行単位の忠実表現」を正本にする:
   - 値のある行ごとに1行: `- 行5: B5=値 | C5=値 ...`（セル座標つき）
-  - 結合範囲は『B5(B5:B7結合)=値』と起点セルに明記。結合内の空セルは出さない
-  - 非表示列・行、セル背景色、コメント、数式、数値/日付の型を `{...}` で付記
+  - 結合範囲は『B5(B5:B7結合)=値』と起点セルに明記。結合内の空セルへ値は複製しない
+  - 非表示列・行、セル背景色、数式、数値/日付の型を `{...}` で付記。
+    コメント本文は改行・記号でタグが割れるため、行の直後に引用として原文のまま置く
   - 結合も非表示も無い矩形の表だけ、読みやすさのためGFM表も併記する
-値の正規化はしない（全角・末尾空白・型混在はそのまま）。
+シート末尾に、行表現に出ない事実を置く（書式・検証等は xlsx_xml.py で XML 直読み）:
+  - 値なし（空文字列含む）solid 塗り: 色ごとに矩形範囲へ集約。結合起点は結合範囲つき、
+    結合内（起点でない）は分ける。色の意味は解釈しない
+  - データ検証: 対象・種類・属性（XMLのまま）と、式（list の選択肢等）・入力メッセージ・
+    エラーメッセージを原文のまま引用。式は展開も評価もしない
+  - 条件付き書式: 対象・ルール・dxf の塗り/文字色等。評価しない（今どこに効いているかは言わない）
+印刷タイトル/印刷範囲はシート冒頭、他の定義名は冒頭に。値の正規化はしない。
 """
 from __future__ import annotations
 
 import datetime as dt
+import re
+from collections import defaultdict
 from pathlib import Path
 
 from openpyxl import load_workbook
-from openpyxl.utils import get_column_letter
+from openpyxl.utils import coordinate_to_tuple, get_column_letter
 from openpyxl.utils.datetime import to_excel
 
+from . import xlsx_xml
 from .markup import cell_text, front_matter, md_table, note, src, struct_heading
+from .xlsx_xml import q
+
+DV_FIELDS = [("formula1", "式 formula1（list なら選択肢）"), ("formula2", "式 formula2"),
+             ("promptTitle", "入力メッセージの題名"), ("prompt", "入力メッセージ"),
+             ("errorTitle", "エラーメッセージの題名"), ("error", "エラーメッセージ")]
+DV_ATTRS = ["operator", "allowBlank", "showDropDown", "showInputMessage",
+            "showErrorMessage", "errorStyle", "imeMode"]
 
 
 def _fmt(v) -> str:
@@ -28,16 +45,6 @@ def _fmt(v) -> str:
     return str(v)
 
 
-def _fill(c) -> str:
-    f = c.fill
-    if f is None or f.fill_type != "solid":
-        return ""
-    rgb = f.fgColor.rgb if f.fgColor.type == "rgb" else ""
-    if isinstance(rgb, str) and len(rgb) == 8 and rgb not in ("00000000", "FFFFFFFF"):
-        return rgb[2:]
-    return f"theme{f.fgColor.theme}" if f.fgColor.type == "theme" else ""
-
-
 def _formula(cell):
     v = cell.value
     return v if isinstance(v, str) and v.startswith("=") else None
@@ -45,15 +52,14 @@ def _formula(cell):
 
 def _hidden_cols(ws) -> set[int]:
     out = set()
-    for key, d in ws.column_dimensions.items():
+    for d in ws.column_dimensions.values():
         if d.hidden:
             lo = d.min or 0
-            hi = d.max or lo
-            out.update(range(lo, hi + 1))
+            out.update(range(lo, (d.max or lo) + 1))
     return out
 
 
-def _cell_repr(c, merge_of: dict, hidden_cols: set, formula) -> str:
+def _cell_repr(c, merge_of: dict, hidden_cols: set, formula, fill: str) -> str:
     tags = []
     v = c.value
     text = "" if v is None else _fmt(v)
@@ -65,20 +71,176 @@ def _cell_repr(c, merge_of: dict, hidden_cols: set, formula) -> str:
         tags.append(f"数式 {formula}" + ("" if v not in (None, "") else "; 計算結果の保存なし"))
     if c.column in hidden_cols:
         tags.append("非表示列")
-    fill = _fill(c)
     if fill:
         tags.append(f"背景{fill}")
     if c.comment:
-        tags.append(f"コメント({c.comment.author or '作者不明'}): {c.comment.text}")
+        tags.append("コメントあり（行の直後）")
     rng = merge_of.get(c.coordinate)
     head = f"{c.coordinate}({rng}結合)" if rng else c.coordinate
     tail = f" {{{'; '.join(tags)}}}" if tags else ""
     return f"{head}={cell_text(text)}{tail}"
 
 
-def _sheet(ws, wsf, fname: str) -> list[str]:
-    out = [struct_heading(f"シート: {ws.title}")]
-    out.append(src(fname, f"シート「{ws.title}」"))
+def _ranges(coords) -> list[str]:
+    """セル集合を矩形範囲へ集約する。行ごとの連続区間を、同じ区間が続く行で縦に束ねる。
+
+    最小個数の矩形分割ではない（決定的で、帯・塊がそのまま読めることを優先）。
+    """
+    by_row = defaultdict(list)
+    for r, c in coords:
+        by_row[r].append(c)
+    rects, active = [], {}          # (列始, 列終) -> [行始, 行終]
+    for r in sorted(by_row):
+        cols = sorted(by_row[r])
+        runs, start, prev = [], cols[0], cols[0]
+        for c in cols[1:] + [None]:
+            if c is None or c > prev + 1:
+                runs.append((start, prev))
+                start = c
+            prev = c if c is not None else prev
+        for key in list(active):
+            if key not in runs or active[key][1] != r - 1:
+                rects.append((active[key][0], active[key][1], *key))
+                del active[key]
+        for key in runs:
+            active[key] = [active[key][0], r] if key in active else [r, r]
+    rects += [(v[0], v[1], *k) for k, v in active.items()]
+
+    def name(r, c):
+        return f"{get_column_letter(c)}{r}"
+    return [name(r1, c1) if (r1, c1) == (r2, c2) else f"{name(r1, c1)}:{name(r2, c2)}"
+            for r1, r2, c1, c2 in sorted(rects, key=lambda t: (t[0], t[2], t[1], t[3]))]
+
+
+def _color_display(book) -> tuple[dict, list[str]]:
+    """セル塗りの表示形と凡例。テーマ色等の元値はセルごとに繰り返さず冒頭に1回だけ置く。
+
+    実物 wbs.xlsx では tint 併記が増分の大半（570件で約19KB）だったため。
+    同じ RRGGBB に複数の元値が重なる場合だけ、曖昧にしないようセル側にも元値を残す。
+    """
+    tokens = {t for root in book.sheets.values() for el in book.cells(root).values()
+              if (t := book.solid_fill_token(el))}
+    by_hex = defaultdict(set)
+    for t in tokens:
+        if m := re.match(r"^([0-9A-F]{6})", t):
+            by_hex[m.group(1)].add(t)
+    display, legend = {}, []
+    for t in sorted(tokens):
+        m = re.match(r"^([0-9A-F]{6})\((.+)\)$", t)
+        if m and len(by_hex[m.group(1)]) == 1:
+            display[t] = m.group(1)
+            legend.append(note(f"色の元値: 背景{m.group(1)} = {m.group(2)}"))
+        else:
+            display[t] = t
+    return display, legend
+
+
+def _empty_fill_lines(book, root, merge_of: dict, interior: dict, commented: set, display: dict) -> list[str]:
+    """値なし solid 塗り。行表現に出たセル（数式・コメントあり）は除く。"""
+    groups = defaultdict(list)      # (種別, 色) -> 座標（起点だけ結合範囲つき文字列）
+    for coord, el in book.cells(root).items():
+        raw = book.solid_fill_token(el)
+        token = display.get(raw, raw)
+        if token is None or coord in commented or not book.is_empty(el):
+            continue
+        if coord in merge_of:
+            groups[("起点", token)].append(coord)
+        elif coord in interior:
+            groups[("結合内", token)].append(coordinate_to_tuple(coord))
+        else:
+            groups[("独立", token)].append(coordinate_to_tuple(coord))
+    if not groups:
+        return []
+    out = [struct_heading("値なしセルの塗り", 3),
+           note("値が無い（空文字列を含む）明示セルの solid 塗り。入力欄・帯・飾りの区別や色の意味は"
+                "解釈しない。矩形範囲への集約は表示のためで、範囲内の全セルが同じ色。"
+                "行・列の既定書式だけのセル（XMLに c 要素なし）は含まない。")]
+    labels = {"独立": "値なしsolid塗り",
+              "起点": "値なしsolid塗り（結合起点。結合範囲つき）",
+              "結合内": "値なしsolid塗り（結合内・起点でない。XML上の書式で、描画では結合として扱われる）"}
+    for kind in ("独立", "起点", "結合内"):
+        for (k, token), cells in sorted(groups.items()):
+            if k != kind:
+                continue
+            if kind == "起点":
+                body = ", ".join(f"{c}({merge_of[c]}結合)"
+                                 for c in sorted(cells, key=coordinate_to_tuple))
+            else:
+                body = ", ".join(_ranges(cells))
+            out.append(note(f"{labels[kind]} 背景{token} {len(cells)}セル: {body}"))
+    return out
+
+
+def _quoted(label: str, text: str) -> list[str]:
+    """原文文字列1件。ラベルは変換器行、本文は引用で原文のまま（改行は <br>）。
+
+    変換器行の中に入れると忠実度検証の可視本文から外れて死角になるため分ける。
+    """
+    return [note(f"{label}（次行に原文のまま）"), "> " + cell_text(text)]
+
+
+def _validation_lines(root) -> list[str]:
+    dvs = list(root.iter(q("dataValidation")))
+    if not dvs:
+        return []
+    out = [struct_heading("データ検証", 3),
+           note(f"dataValidation {len(dvs)}件。属性はXMLのまま（showDropDown=1 はドロップダウンを"
+                "出さない意味等、変換器は解釈し直さない）。式は展開も評価もしない"
+                "（範囲・定義名を指す式の先の値は、そのセル・定義名の記述を見ること）。")]
+    for i, dv in enumerate(dvs, 1):
+        kind = dv.get("type") or "any（type属性なしの既定）"
+        attrs = [f"{a}={dv.get(a)}" for a in DV_ATTRS if dv.get(a) is not None]
+        attrs += [f"{k}={v}" for k, v in dv.attrib.items()
+                  if "{" not in k and k not in DV_ATTRS + ["type", "sqref"] + [f for f, _ in DV_FIELDS]]
+        out.append(note(f"データ検証{i}: 対象={dv.get('sqref')}; 種類={kind}"
+                        + ("; " + "; ".join(attrs) if attrs else "")))
+        for field, label in DV_FIELDS:
+            el = dv.find(q(field))
+            text = xlsx_xml.decode_ooxml(el.text if el is not None else dv.get(field))
+            if text:
+                out += _quoted(f"データ検証{i} {label}", text)
+    return out
+
+
+def _xml_facts(book, el) -> str:
+    """条件付き書式の子要素（colorScale / dataBar / iconSet 等）を属性のまま1行に。"""
+    tag = el.tag.split("}")[1]
+    if tag in ("color", "fgColor", "bgColor"):
+        return f"{tag}={book.color_token(el)}"
+    attrs = " ".join(f"{k.split('}')[1] if '}' in k else k}={v}" for k, v in el.attrib.items())
+    head = f"{tag}({attrs})" if attrs else tag
+    kids = [_xml_facts(book, c) for c in el]
+    return head + (f"[{', '.join(kids)}]" if kids else (f"={el.text}" if (el.text or '').strip() else ""))
+
+
+def _conditional_lines(book, root) -> list[str]:
+    blocks = list(root.iter(q("conditionalFormatting")))
+    rules = [(b, r) for b in blocks for r in b.findall(q("cfRule"))]
+    if not rules:
+        return []
+    out = [struct_heading("条件付き書式", 3),
+           note(f"conditionalFormatting {len(blocks)}件・ルール{len(rules)}件。評価していない"
+                "（今どのセルに効いているかは言わない。セルの背景色の記述は保存書式のみ）。")]
+    for i, (b, r) in enumerate(rules, 1):
+        attrs = [f"{k}={v}" for k, v in r.attrib.items() if "{" not in k and k != "text"]
+        facts = [_xml_facts(book, c) for c in r if c.tag != q("formula")]
+        dxf = book.dxf_text(r.get("dxfId"))
+        out.append(note(f"条件付き書式{i}: 対象={b.get('sqref')}; " + "; ".join(attrs)
+                        + (f"; 書式: {dxf}" if dxf else "")
+                        + (f"; {' '.join(facts)}" if facts else "")))
+        if r.get("text"):
+            out += _quoted(f"条件付き書式{i} 対象文字列 text", xlsx_xml.decode_ooxml(r.get("text")))
+        for j, f in enumerate(r.findall(q("formula")), 1):
+            if f.text:
+                out += _quoted(f"条件付き書式{i} 式 formula{j}", xlsx_xml.decode_ooxml(f.text))
+    return out
+
+
+def _sheet(ws, wsf, fname: str, book, display: dict) -> list[str]:
+    root = book.sheets.get(ws.title)
+    fills = {c: display.get(t, t) for c, el in book.cells(root).items()
+             if (t := book.solid_fill_token(el))} if root is not None else {}
+    out = [struct_heading(f"シート: {ws.title}"), src(fname, f"シート「{ws.title}」")]
     meta = [f"状態={ws.sheet_state}", f"使用範囲={ws.dimensions}"]
     merged = sorted(str(r) for r in ws.merged_cells.ranges)
     hcols = _hidden_cols(ws)
@@ -90,28 +252,48 @@ def _sheet(ws, wsf, fname: str) -> list[str]:
     if hrows:
         meta.append("非表示行=" + ",".join(map(str, hrows)))
     out.append(note("; ".join(meta)))
-    merge_of = {}
+    idx = book.titles.index(ws.title) if ws.title in book.titles else None
+    for d in book.defined_names:
+        if d["local"] == idx and d["name"] in ("_xlnm.Print_Titles", "_xlnm.Print_Area"):
+            label = "印刷タイトル" if d["name"].endswith("Print_Titles") else "印刷範囲"
+            out.append(note(f"{label}: {d['text']}（定義名 {d['name']}）"))
+    merge_of, interior = {}, {}
     for r in ws.merged_cells.ranges:
-        merge_of[f"{get_column_letter(r.min_col)}{r.min_row}"] = str(r)
-    rows_for_table = []
+        anchor = f"{get_column_letter(r.min_col)}{r.min_row}"
+        merge_of[anchor] = str(r)
+        for row in range(r.min_row, r.max_row + 1):
+            for col in range(r.min_col, r.max_col + 1):
+                if (c := f"{get_column_letter(col)}{row}") != anchor:
+                    interior[c] = str(r)
+    rows_for_table, commented = [], set()
     for row in ws.iter_rows():
         cells = [c for c in row if c.value not in (None, "") or c.comment or _formula(wsf[c.coordinate])]
         if not cells:
             continue
         r = row[0].row
-        parts = []
-        for c in cells:
-            formula = _formula(wsf[c.coordinate])
-            parts.append(_cell_repr(c, merge_of, hcols, formula))
         mark = " [非表示行]" if r in hrows else ""
         out.append(src(fname, f"シート「{ws.title}」行{r}"))
-        out.append(f"- 行{r}{mark}: " + " | ".join(parts))
+        out.append(f"- 行{r}{mark}: " + " | ".join(
+            _cell_repr(c, merge_of, hcols, _formula(wsf[c.coordinate]), fills.get(c.coordinate, ""))
+            for c in cells))
+        for c in cells:
+            if c.comment:
+                commented.add(c.coordinate)
+                out.append(note(f"セルコメント {c.coordinate} 作者={c.comment.author or '作者不明'}"
+                                "（以下、本文を原文のまま引用）"))
+                out.append("> " + cell_text(c.comment.text or ""))
         rows_for_table.append([cell_text(_fmt(c.value)) if c.value is not None else "" for c in row])
     if not merged and not hcols and not hrows and len(rows_for_table) > 1:
-        out.append("")
-        out.append(src(fname, f"シート「{ws.title}」表（行単位表現の再掲）"))
-        out.append(note("上の行単位表現と同内容の表。値の重複は表示用で、正本は行単位表現。"))
+        out += ["", src(fname, f"シート「{ws.title}」表（行単位表現の再掲）"),
+                note("上の行単位表現と同内容の表。値の重複は表示用で、正本は行単位表現。")]
         out += md_table(rows_for_table)
+    if root is None:
+        out.append(note("シートXMLを特定できないため、塗り・データ検証・条件付き書式は未出力。"))
+    else:
+        for section in (_empty_fill_lines(book, root, merge_of, interior, commented, display),
+                        _validation_lines(root), _conditional_lines(book, root)):
+            if section:
+                out += ["", src(fname, f"シート「{ws.title}」{section[0][5:-1]}")] + section
     out.append("")
     return out
 
@@ -119,9 +301,25 @@ def _sheet(ws, wsf, fname: str) -> list[str]:
 def convert(path: Path) -> str:
     wb = load_workbook(path, data_only=True)
     wbf = load_workbook(path, data_only=False)
+    book = xlsx_xml.BookXml(path)
     out = front_matter(path, "xlsx")
-    out.append(note("セル色は solid 塗りのみ『背景RRGGBB』で付記。色の意味づけ（例: 黄色=確認中）は原文の注記に従い、変換器は解釈しない。"))
+    out.append(note("セル色は solid 塗りのみ『背景RRGGBB』で付記。色の意味づけ（例: 黄色=確認中）は"
+                    "原文の注記に従い、変換器は解釈しない。テーマ色は theme XML の基準色＋HLS輝度の"
+                    "tint/shade 計算による近似で、Excel の丸めと各チャネル1程度ずれうるため、"
+                    "元値（theme番号・tint等）は直後の『色の元値』に1回だけ置く"
+                    "（同じRRGGBBに元値が重なる場合だけセル側にも併記）。"))
+    display, legend = _color_display(book)
+    out += legend
+    others = [d for d in book.defined_names
+              if not (d["local"] is not None and d["name"] in ("_xlnm.Print_Titles", "_xlnm.Print_Area"))]
+    if others:
+        out += ["", struct_heading("定義名")]
+        for d in others:
+            where = (f"シート「{book.titles[d['local']]}」" if d["local"] is not None
+                     and 0 <= d["local"] < len(book.titles) else "ブック全体")
+            out.append(note(f"定義名 {d['name']} = {d['text']}（対象={where}"
+                            + ("、非表示" if d["hidden"] else "") + "）"))
     out.append("")
     for ws in wb.worksheets:
-        out += _sheet(ws, wbf[ws.title], path.name)
+        out += _sheet(ws, wbf[ws.title], path.name, book, display)
     return "\n".join(out).rstrip() + "\n"

@@ -104,12 +104,61 @@ def test_pptx_image_refs_are_relative(monkeypatch=None):
 def test_xlsx_quirks():
     md = xlsx_md.convert(SAMPLE / "loan-ledger.xlsx")
     assert "[非表示行]" in md and "状態=hidden" in md          # 非表示行・シート
-    assert "コメント(架空太郎): 14日は暫定値" in md
+    assert "セルコメント D4 作者=架空太郎" in md
+    assert "> 14日は暫定値。docx側と要突合<br>根拠は {仮} ; 2026-12-11 時点" in md  # 改行で割れない
     assert "背景FFFF00" in md and "約10" in md and "7日" in md  # 色・型混在
     assert "数式 =SUM(D4:D4)" in md and "元値=46328" in md
     assert "承認 \\| 部門長" in md and "<br>返却日は未定" in md
     xl = xlsx_md.convert(SAMPLE / "requirements.xlsx")
     assert "非表示列" in xl and "B11(B11:B17結合)" in xl
+
+
+def test_xlsx_empty_fills_theme_validation_conditional():
+    md = xlsx_md.convert(SAMPLE / "loan-ledger.xlsx")
+    assert "色の元値: 背景DBEEF4 = theme8 tint=0.7999816888943144" in md   # 近似＋元値は凡例に1回
+    assert md.count("tint=0.7999816888943144") == 1 and "{背景DBEEF4}" in md
+    assert "値なしsolid塗り 背景DBEEF4 4セル: G4:H5" in md                 # 塊は矩形集約
+    assert "結合起点。結合範囲つき） 背景DBEEF4 1セル: G3(G3:H3結合)" in md
+    assert "値なしsolid塗り 背景FFFFFF 1セル: H7" in md                    # 白も落とさない
+    assert "印刷タイトル: '貸出台帳'!$1:$3" in md and "定義名 備品区分 = メモ!$A$3:$A$4" in md
+    assert '対象=F4:F7; 種類=list' in md and '> "貸出中, 返却済, 確認中"' in md
+    assert "> 状態を選ぶ<br>未定なら確認中 {仮}" in md and "日数は1から30まで" in md
+    assert "> 備品区分" in md                                               # 定義名参照は展開しない
+    assert "type=cellIs; priority=1; operator=greaterThan" in md and "塗り=FFC7CE" in md
+    assert "文字色=9C0006; 太字" in md and "colorScale[cfvo(type=min)" in md
+    assert "評価していない" in md
+    xl = xlsx_md.convert(SAMPLE / "requirements.xlsx")
+    assert "結合内・起点でない" in xl and "背景1F3A5F 8セル: C5, D6:J6" in xl
+
+
+def test_xlsx_ranges_tint_and_empty_cells():
+    from lxml import etree
+    from forge import xlsx_xml
+    assert xlsx_md._ranges([(1, 1), (1, 2), (2, 1), (2, 2), (4, 1), (4, 3)]) == ["A1:B2", "A4", "C4"]
+    assert xlsx_md._ranges([(r, 1) for r in range(1, 10)] + [(5, 2)]) == ["A1:A4", "A5:B5", "A6:A9"]  # 最小分割ではない（決定的な行区間方式）
+    assert xlsx_xml.apply_tint("4472C4", 0.79998168889431442) == "DAE3F3"  # 連続値HLSの近似（Excelの丸めと1程度ずれうる）
+    assert xlsx_xml.apply_tint("FFFFFF", -0.25) == "BFBFBF"
+    assert xlsx_xml.decode_ooxml("a_x000a_b_x005F_x000a_") == "a\nb_x000a_"
+    book = xlsx_xml.BookXml.__new__(xlsx_xml.BookXml)
+    book.sst, book.theme, book.indexed = ["", "x"], {"accent5": "4472C4"}, ["000000"] * 10 + ["FF0000"]
+    ns = xlsx_xml.S
+    cell = lambda attrs, body: etree.fromstring(f'<c xmlns="{ns}" {attrs}>{body}</c>')
+    assert book.is_empty(cell('t="s"', "<v>0</v>")) and not book.is_empty(cell('t="s"', "<v>1</v>"))
+    assert not book.is_empty(cell("", "<f>A1</f>")) and not book.is_empty(cell("", "<v>0</v>"))
+    assert book.is_empty(cell('t="inlineStr"', "<is><t></t></is>"))
+    col = lambda x: etree.fromstring(f'<fgColor xmlns="{ns}" {x}/>')
+    assert book.color_token(col('theme="8" tint="0.8"')) == "DAE3F3(theme8 tint=0.8)"
+    assert book.color_token(col('indexed="10"')) == "FF0000(indexed10)"
+    assert "解決不能" in book.color_token(col('theme="12"'))
+
+
+def test_verify_detects_xlsx_validation_deletion():
+    """データ検証のメッセージが検証器の死角になっていないこと。"""
+    src = SAMPLE / "loan-ledger.xlsx"
+    with tempfile.TemporaryDirectory() as d:
+        md = Path(d) / "loan-ledger.xlsx.md"
+        md.write_text(xlsx_md.convert(src).replace("未定なら確認中", ""), encoding="utf-8")
+        assert vf.check_one(src, md)["missing"] == 1
 
 
 def test_docx_order_and_tables():
@@ -549,8 +598,12 @@ def test_loss_report_pptx_and_xlsx_counts():
     assert p["connectors_unconnected"]["count"] == 2 and p["connectors_half_connected"]["count"] == 0
     assert p["connectors_connected"]["count"] == 11
     x = loss.report(SAMPLE / "requirements.xlsx")
-    assert x["empty_filled_cells"]["count"] == 8 and x["print_titles"]["count"] == 1
-    assert loss.summary_line("loan-ledger.xlsx", loss.report(SAMPLE / "loan-ledger.xlsx")).endswith("喪失なし")
+    assert x["empty_filled_cells"] == {"count": 0, "method": x["empty_filled_cells"]["method"], "cells": 8}
+    assert x["print_titles"]["count"] == 0 and x["print_titles"]["output"] == 1
+    loan = loss.report(SAMPLE / "loan-ledger.xlsx")
+    assert loan["data_validations"]["output"] == 3 and loan["data_validations"]["list_type"] == 2
+    assert loan["conditional_formats"]["output_rules"] == 3 and loan["non_solid_filled_cells"]["count"] == 1
+    assert "non_solid_filled_cells=1" in loss.summary_line("loan-ledger.xlsx", loan)
 
 
 # ---------------------------------------------------------------- 第2段: 矢印候補・画像・ガイド

@@ -27,7 +27,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 | パス | 役割 |
 |---|---|
-| `tools/forge_md.py`, `tools/forge/` | 忠実MD化（docx_md / docx_numbering / xlsx_md / pptx_md / pptx_model / pptx_geom / pptx_media / markup）と喪失レポート（loss） |
+| `tools/forge_md.py`, `tools/forge/` | 忠実MD化（docx_md / docx_numbering / xlsx_md / xlsx_xml / pptx_md / pptx_model / pptx_geom / pptx_media / markup）と喪失レポート（loss） |
 | `tools/forge_guide.py`, `docs/reading-guide.md` | 読みガイド雛形・図形id引用検証と、ガイド/画像転記の手順 |
 | `tools/verify_fidelity.py` | 元XMLを独立に走査する忠実度検証と PDF 照合（`--pdf`） |
 | `tools/make_sample*.py`, `sample/` | 架空サンプルと生成スクリプト（docx・pptx・xlsx の意地悪サンプルを含む） |
@@ -48,8 +48,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 |---|---|---|---|---|---|---|---|
 | requirements.docx | 193 | 0 | 100% | 0 | 3 | 0 | 0（記号箇条書き18） |
 | numbering.docx | 30 | 0 | 100% | 0 | 7 | 0 | 15 |
-| requirements.xlsx | 335 | 0 | 100% | 0 | 10 | 0 | — |
-| loan-ledger.xlsx | 28 | 0 | 100% | 0 | 6 | 0 | — |
+| requirements.xlsx | 335 | 0 | 100% | 0 | 15 | 0 | — |
+| loan-ledger.xlsx | 43 | 0 | 100% | 0 | 41 | 0 | — |
 | flow-deck.pptx | 67 | 0 | 100% | （対象外） | 121 | 0 | — |
 | flow.png | — | — | 検証対象外（転記） | — | — | — | — |
 
@@ -120,7 +120,7 @@ LibreOffice（`soffice --headless --convert-to pdf`、専用の一時プロフ�
 |---|---|
 | docx | 画像参照（a:blip・v:imagedata）、media ファイル、グラフ、SmartArt、OLE、動画、未対応の採番書式（書式別）、結果の無いフィールド（種類別）、アンカー不明コメント |
 | pptx | 画像（p:pic）、media ファイル、未接続/片側接続のコネクタ（参考に両端接続数）、未接続端点の候補あり/拮抗/なし、矢印図形の端点と未計算数、レーン未検出スライド、画像の転記済み/未転記（a:blip＋asvg:svgBlip）、SVG内<text>要素数、画像レイヤー参照、参照切れ、グラフ、SmartArt、OLE、動画・音声、マスタ/レイアウト上の非プレースホルダ文字図形 |
-| xlsx | 画像、media ファイル、グラフ、描画上の文字入り図形、値の無い solid 塗りセル、データ検証（うちリスト型）、条件付き書式、印刷タイトル |
+| xlsx | 画像、media ファイル、グラフ、描画上の文字入り図形、ハイパーリンク先、スレッドコメント、行・列既定書式の solid 塗り、solid 以外のパターン塗り、RRGGBBに解決できない塗り、拡張（x14）のデータ検証/条件付き書式。解消済み項目（空セル塗り・標準の検証/条件付き書式・印刷タイトル）は count=未出力数、出力済み件数は内訳 |
 
 ## PPTサンプル（意地悪）と取得状況
 
@@ -173,6 +173,25 @@ LibreOffice（`soffice --headless --convert-to pdf`、専用の一時プロフ�
   エージェントが書き、正本には有無とパスだけ出る。実物 identity は187配置（PNG 136配置/79種＋
   SVG 51配置/26種）で一意メディア105件・抽出105件（当初の79件は svgBlip 漏れで訂正）。
 
+## xlsx: 空セル塗り・テーマ色・データ検証・条件付き書式（2026-12-11）
+
+書式・検証等は XML 直読み（`tools/forge/xlsx_xml.py`）。設計は DESIGN.md。
+
+- 値なし solid 塗りはシート末尾に色ごとの矩形集約（結合起点は結合範囲つき、結合内は別）。
+  空文字列セルを含むのが要点で、実物 wbs.xlsx は旧計数124件 → **902件**（空文字列778件）。
+  3行・160範囲に集約され、MDは 96,367 → 99,026 バイト（+2.8%）。worksheet.xlsx は99件が6行。
+  セルごとの tint 併記は wbs で約19KBと増分の大半だったため、元値は冒頭の凡例に1回だけ置く。
+- テーマ色は近似 RRGGBB＋元値（例: `背景DAE3F3 = theme8 tint=0.79998168889431442`）。
+  印刷タイトル（wbs 1件）と印刷範囲・定義名も出す。
+- データ検証は worksheet の34件（list 12件＋入力メッセージのみ22件）を、選択肢・
+  記入例を含むメッセージごと原文引用。検証器の断片は 147 → 227 件になり欠落0・余分0。
+  MDが 16,497 → 39,493 バイトに増えた大半は、この隠れていた原文そのもの。
+- 条件付き書式はルール・式・dxf の塗り/文字色を出すが評価しない。実物2件には
+  条件付き書式もセルコメントも無かったため、改行コメント含め自作サンプル
+  （loan-ledger.xlsx を拡張）でのみ検証済み。未対応は行・列既定書式だけの塗り、
+  パターン塗り、拡張（x14）の検証/条件付き書式、スレッドコメント、リンク先、描画上の文字
+  （いずれも喪失レポートに数える）。実物6件は全件欠落0・余分0を再確認。
+
 ## スライド画像化
 既定で `soffice`（LibreOffice）と `pdftoppm` により `md/slide-images/` にスライド画像と PDF を生成し、
 MD からは相対パス（`slide-images/flow-deck-N.png`）で参照する。`--no-images` で止められる。
@@ -182,5 +201,5 @@ MD からは相対パス（`slide-images/flow-deck-N.png`）で参照する。`-
 
 ## 次の一手
 1. 読みガイドを実資料の全スライドで書いて、別工程（システム要件定義）の入力として使えるか評価する
-2. SmartArt/グラフ/OLEを含む実物の追加収集と、xlsx空セル塗り・データ検証・テーマ色
+2. SmartArt/グラフ/OLE、xlsxの描画文字・スレッドコメント・拡張（x14）検証を含む実物の追加収集
 3. 資料間の矛盾などの「気づき」を別ファイル `*.notes.md` として出す別工程の設計
