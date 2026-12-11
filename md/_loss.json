@@ -1,15 +1,15 @@
 {
   "flow-deck.pptx": {
     "images": {
-      "count": 0,
+      "count": 3,
       "method": "スライド上の p:pic の数（画像内の文字は出力されない）"
     },
     "media_files": {
-      "count": 0,
+      "count": 2,
       "method": "ppt/media/ 配下のファイル数"
     },
     "connectors_unconnected": {
-      "count": 1,
+      "count": 2,
       "method": "p:cxnSp のうち stCxn も endCxn も無いもの（接続先が不明）"
     },
     "connectors_half_connected": {
@@ -39,6 +39,73 @@
     "master_layout_text_shapes": {
       "count": 0,
       "method": "スライドマスタ/レイアウト上の、プレースホルダでない文字入り図形の数（描画には出るがMDには出ない）"
+    },
+    "connector_open_endpoints": {
+      "count": 4,
+      "method": "接続情報(stCxn/endCxn)の無いコネクタ端点の数（1本で最大2。非表示・位置不明のコネクタは除く）。候補=外接矩形まで0.35インチ以内（内部は0）の図形、拮抗=1位との距離差0.05インチ以内に2つ以上。with_candidate+no_candidate=count、tie は with_candidate の内数、arrowhead_ends は矢尻のある端の数",
+      "with_candidate": 3,
+      "tie": 0,
+      "no_candidate": 1,
+      "arrowhead_ends": 2
+    },
+    "arrow_shape_endpoints": {
+      "count": 4,
+      "method": "矢印オートシェイプ（rightArrow等）の端点の数。接続情報は元々無い。候補=外接矩形まで0.35インチ以内（内部は0）の図形、拮抗=1位との距離差0.05インチ以内に2つ以上。with_candidate+no_candidate=count、tie は with_candidate の内数、arrowhead_ends は矢尻のある端の数",
+      "with_candidate": 1,
+      "tie": 0,
+      "no_candidate": 3,
+      "arrowhead_ends": 2
+    },
+    "arrow_shapes_undetermined": {
+      "count": 0,
+      "method": "端点・向きを計算していない矢印図形（曲線・円弧・U字・折れ・四方向等）の数"
+    },
+    "slides_without_detected_lanes": {
+      "count": 4,
+      "method": "幾何条件（幅70%以上の文字なし矩形＋左端に接する同高の見出し）でレーンを検出できなかったスライド数。レーンが無いことの証明ではない（表の格子・見出し帯だけの列レイアウトは対象外。docs/stage2-pptx-2026-12-11.md）。MD本文には毎スライド書かず、ここにだけ数える",
+      "slides": 6,
+      "lane_slides": 2,
+      "lanes": 7
+    },
+    "image_transcripts": {
+      "count": 2,
+      "method": "転記ファイル（<抽出先>/<sha256先頭16>.transcript.md）が無い、表示用（a:blip/@r:embed と asvg:svgBlip/@r:embed）の埋め込み画像メディアの数（同じバイト列は1つ。1配置に両方あれば両方数えるので、同じ絵の代替表現が二重に数えられることがある）。pictures は p:pic 配置数、unique_media は表示用の一意バイト列、unchecked は出力先未指定で未確認。a14:imgLayer・外部リンク・参照切れは母数に入れず別項目/内訳に数える",
+      "pictures": 3,
+      "media_references": 3,
+      "display_references": 3,
+      "svg_references": 0,
+      "unique_media": 2,
+      "unique_svg_media": 0,
+      "external_links": 0,
+      "img_layer_references": 0,
+      "img_layer_unique_media": 0,
+      "missing_part_references": 0,
+      "unresolved_rel_references": 0,
+      "unreferenced_pictures": 0,
+      "extracted": 2,
+      "transcribed": 0,
+      "untranscribed": 2,
+      "unchecked": 0
+    },
+    "svg_text_elements": {
+      "count": 0,
+      "method": "表示用 SVG メディア（一意バイト列）内の、空でない <text> 要素の総数。本文は正本に抽出していない（表示/非表示・tspan・textPath・CSS を解釈しないまま出すと見えている文字と言えず、検証器にも同じ定義が要るため。転記の対象で、次段課題）。配置数では数えていない。<text> の無い SVG（輪郭化された文字・アイコン）も文字が無い証明ではない",
+      "svg_media": 0,
+      "svg_media_with_text": 0,
+      "text_elements_total": 0,
+      "parse_failures": 0
+    },
+    "image_layer_references": {
+      "count": 0,
+      "method": "a:blip 拡張 a14:imgLayer の参照数（表示用メディアとは別の画像レイヤー。パーツ名と参照箇所は正本の画像一覧に記録するが、抽出・転記の対象にしていない）",
+      "unique_media": 0
+    },
+    "image_references_unresolved": {
+      "count": 0,
+      "method": "絵を特定できない画像参照/配置の数: 参照先パーツが無い参照＋スライドの rels に無い rId の参照＋表示用参照（a:blip / asvg:svgBlip）そのものが無い配置（配置ごとに1つ。図形idでは集約しない）",
+      "missing_part_references": 0,
+      "unresolved_rel_references": 0,
+      "unreferenced_pictures": 0
     }
   },
   "loan-ledger.xlsx": {

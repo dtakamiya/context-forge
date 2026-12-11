@@ -14,6 +14,8 @@ from typing import Dict, Optional
 
 from lxml import etree
 
+from . import pptx_media
+
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 A = "http://schemas.openxmlformats.org/drawingml/2006/main"
 P = "http://schemas.openxmlformats.org/presentationml/2006/main"
@@ -109,7 +111,66 @@ def docx(path: Path, stats) -> Dict[str, dict]:
 
 
 # ------------------------------------------------------------------ pptx
-def pptx(path: Path) -> Dict[str, dict]:
+def _endpoint_item(eps, method) -> dict:
+    return _item(len(eps), method,
+                 with_candidate=sum(1 for e in eps if e.cands),
+                 tie=sum(1 for e in eps if e.tie),
+                 no_candidate=sum(1 for e in eps if not e.cands),
+                 arrowhead_ends=sum(1 for e in eps if e.has_head))
+
+
+def _pptx_stats_items(stats) -> Dict[str, dict]:
+    from .pptx_geom import CAND_MAX_IN, TIE_MARGIN_IN
+    rule = (f"候補=外接矩形まで{CAND_MAX_IN}インチ以内（内部は0）の図形、拮抗=1位との距離差{TIE_MARGIN_IN}インチ以内に"
+            "2つ以上。with_candidate+no_candidate=count、tie は with_candidate の内数、arrowhead_ends は矢尻のある端の数")
+    ms = pptx_media.summary(stats.media)
+    out = {
+        "connector_open_endpoints": _endpoint_item(stats.open_ends, "接続情報(stCxn/endCxn)の無いコネクタ端点の数（1本で最大2。非表示・位置不明のコネクタは除く）。"
+                                                   + rule),
+        "arrow_shape_endpoints": _endpoint_item(stats.arrow_shape_ends, "矢印オートシェイプ（rightArrow等）の端点の数。"
+                                                "接続情報は元々無い。" + rule),
+        "arrow_shapes_undetermined": _item(stats.arrow_shapes_undetermined, "端点・向きを計算していない矢印図形"
+                                           "（曲線・円弧・U字・折れ・四方向等）の数"),
+        "slides_without_detected_lanes": _item(
+            stats.slides - stats.lane_slides,
+            "幾何条件（幅70%以上の文字なし矩形＋左端に接する同高の見出し）でレーンを検出できなかったスライド数。"
+            "レーンが無いことの証明ではない（表の格子・見出し帯だけの列レイアウトは対象外。docs/stage2-pptx-2026-12-11.md）。"
+            "MD本文には毎スライド書かず、ここにだけ数える",
+            slides=stats.slides, lane_slides=stats.lane_slides, lanes=stats.lanes),
+    }
+    out["image_transcripts"] = _item(
+        ms["untranscribed"],
+        "転記ファイル（<抽出先>/<sha256先頭16>.transcript.md）が無い、表示用（a:blip/@r:embed と "
+        "asvg:svgBlip/@r:embed）の埋め込み画像メディアの数（同じバイト列は1つ。1配置に両方あれば両方数える"
+        "ので、同じ絵の代替表現が二重に数えられることがある）。pictures は p:pic 配置数、"
+        "unique_media は表示用の一意バイト列、unchecked は出力先未指定で未確認。"
+        "a14:imgLayer・外部リンク・参照切れは母数に入れず別項目/内訳に数える", **ms)
+    svgs = [md for md in stats.media if md.svg_text_total is not None or md.svg_parse_error]
+    out["svg_text_elements"] = _item(
+        sum(md.svg_text_nonempty or 0 for md in svgs),
+        "表示用 SVG メディア（一意バイト列）内の、空でない <text> 要素の総数。本文は正本に抽出していない"
+        "（表示/非表示・tspan・textPath・CSS を解釈しないまま出すと見えている文字と言えず、検証器にも"
+        "同じ定義が要るため。転記の対象で、次段課題）。配置数では数えていない。"
+        "<text> の無い SVG（輪郭化された文字・アイコン）も文字が無い証明ではない",
+        svg_media=len(svgs), svg_media_with_text=sum(1 for md in svgs if md.svg_text_nonempty),
+        text_elements_total=sum(md.svg_text_total or 0 for md in svgs),
+        parse_failures=sum(1 for md in svgs if md.svg_parse_error))
+    out["image_layer_references"] = _item(
+        ms["img_layer_references"],
+        "a:blip 拡張 a14:imgLayer の参照数（表示用メディアとは別の画像レイヤー。パーツ名と参照箇所は"
+        "正本の画像一覧に記録するが、抽出・転記の対象にしていない）",
+        unique_media=ms["img_layer_unique_media"])
+    out["image_references_unresolved"] = _item(
+        ms["missing_part_references"] + ms["unresolved_rel_references"] + ms["unreferenced_pictures"],
+        "絵を特定できない画像参照/配置の数: 参照先パーツが無い参照＋スライドの rels に無い rId の参照＋"
+        "表示用参照（a:blip / asvg:svgBlip）そのものが無い配置（配置ごとに1つ。図形idでは集約しない）",
+        missing_part_references=ms["missing_part_references"],
+        unresolved_rel_references=ms["unresolved_rel_references"],
+        unreferenced_pictures=ms["unreferenced_pictures"])
+    return out
+
+
+def pptx(path: Path, stats=None) -> Dict[str, dict]:
     z = zipfile.ZipFile(path)
     names = z.namelist()
     slides = [etree.fromstring(z.read(n)) for n in names if re.match(r"ppt/slides/slide\d+\.xml$", n)]
@@ -138,6 +199,7 @@ def pptx(path: Path) -> Dict[str, dict]:
                              "a:videoFile と a:audioFile の数"),
         "master_layout_text_shapes": _item(master_text, "スライドマスタ/レイアウト上の、プレースホルダでない文字入り図形の数"
                                            "（描画には出るがMDには出ない）"),
+        **(_pptx_stats_items(stats) if stats is not None else {}),
     }
 
 
@@ -192,17 +254,20 @@ def xlsx(path: Path) -> Dict[str, dict]:
     }
 
 
-def report(path: Path, docx_stats=None) -> Optional[Dict[str, dict]]:
+def report(path: Path, stats=None) -> Optional[Dict[str, dict]]:
     ext = path.suffix.lower()
     if ext == ".docx":
-        return docx(path, docx_stats)
+        return docx(path, stats)
     if ext == ".pptx":
-        return pptx(path)
+        return pptx(path, stats)
     if ext == ".xlsx":
         return xlsx(path)
     return None
 
 
 def summary_line(name: str, items: Dict[str, dict]) -> str:
-    nz = [f"{k}={v['count']}" for k, v in items.items() if v["count"] and k != "connectors_connected"]
+    nz = [f"{k}={v['count']}" for k, v in items.items() if v["count"] and k not in ("connectors_connected", "slides_without_detected_lanes")]
+    ep = items.get("connector_open_endpoints")
+    if ep and ep["count"]:
+        nz.append(f"（未接続端点: 候補あり{ep['with_candidate']}/うち拮抗{ep['tie']}/候補なし{ep['no_candidate']}）")
     return f"{name}: " + (", ".join(nz) if nz else "数えた範囲では喪失なし")

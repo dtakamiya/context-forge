@@ -17,11 +17,14 @@
   s3 例外フロー（返却時の破損）: 別スイムレーン、双方向矢印、矢印の向きが逆(headEndのみ)
   s4 表（貸出期間・上限）と注記。表内に結合セル
   s5 スピーカーノートのみ重要な情報を持つスライド（本文は箇条書き1つ）
+  s6 画像（画面イメージ）: 同じ画像を2回配置（メディア1つを2箇所が参照）、代替テキストつき画像、
+     別画像。未接続コネクタの先端が画像の内部に入る。回転した下矢印オートシェイプ。
 できない意地悪（README参照）: 図形内の取り消し線/色だけの意味、SmartArt、埋め込みOLE、
   画像内テキスト、アニメーション順、PowerPoint固有のコネクタ自動ルーティング結果の再現。
 """
 from __future__ import annotations
 
+import io
 from pathlib import Path
 
 from lxml import etree
@@ -129,6 +132,19 @@ def _anonymize(shapes):
             _anonymize(sh.shapes)
         else:
             sh.name = f"Shape {sh.shape_id}"
+
+
+def _png(label: str, color) -> io.BytesIO:
+    """画像内文字の試験用PNG（ASCII文字のみ。フォント依存を避けるため Pillow 既定フォント）。"""
+    from PIL import Image, ImageDraw
+    img = Image.new("RGB", (320, 200), color)
+    d = ImageDraw.Draw(img)
+    d.rectangle((8, 8, 311, 191), outline=(60, 60, 60), width=3)
+    d.text((24, 90), label, fill=(0, 0, 0))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    buf.seek(0)
+    return buf
 
 
 def build():
@@ -264,6 +280,20 @@ def build():
     _label(sh, 0.5, 1.3, 10, 0.6, "・2027年4月 運用開始予定\v（総務部長の承認待ち）", 16, name="箇条書き")
     s.notes_slide.notes_text_frame.text = (
         "ノート: 運用開始は総務部長の判断で遅れる可能性あり。移行データは旧Excel台帳（約300件）。")
+
+    # ---- s6 画像（画面イメージ）。画像内の文字は XML に無い
+    s = prs.slides.add_slide(blank)
+    sh = s.shapes
+    _label(sh, 0.5, 0.3, 9, 0.6, "画面イメージ", 20, bold=True, name="スライドタイトル")
+    screen = _png("LOAN REQUEST v2 / APPROVE", (235, 242, 250)).getvalue()
+    p1 = sh.add_picture(io.BytesIO(screen), Inches(0.5), Inches(1.5), Inches(4.0), Inches(2.5))
+    p1._element.xpath(".//p:cNvPr")[0].set("descr", "貸出申請画面のイメージ")
+    sh.add_picture(io.BytesIO(screen), Inches(8.5), Inches(1.5), Inches(4.0), Inches(2.5))   # 同じ画像を再配置
+    sh.add_picture(_png("ERROR E-102", (250, 235, 235)), Inches(4.75), Inches(4.6), Inches(3.5), Inches(2.2))
+    _free_arrow(sh, 4.6, 2.75, 8.7, 2.75, "画像間の矢印")          # 先端が右の画像の内部に入る
+    dn = sh.add_shape(MSO_SHAPE.DOWN_ARROW, Inches(6.2), Inches(4.0), Inches(0.5), Inches(0.5))
+    dn.rotation = 180                                               # 上向きに見える下矢印
+    dn.name = "回転した下矢印"
 
     for sl in prs.slides:
         _anonymize(sl.shapes)

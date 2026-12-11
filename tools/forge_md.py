@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """忠実MD化: docx / xlsx / pptx / 画像転記 -> md/ 配下に資料1つ=MD1つ。
 
-使い方: python3 tools/forge_md.py [--src sample] [--out md] [--images]
-  --images  pptx を soffice+pdftoppm でスライド画像化（無ければ MD に未生成と明記）
+使い方: python3 tools/forge_md.py [--src sample] [--out md] [--no-images]
+  スライド画像化は既定で行う（pptx を soffice+pdftoppm で PNG 化。コマンドが無ければ MD に未生成と理由を明記して続行）。
+  --no-images  画像化をしない（--images は互換のため受け付けるが既定と同じ）
+  pptx 内の画像（p:pic）は <out>/media/<資料名>/ に抽出する（同じバイト列は1ファイル）
 喪失レポート: <out>/_loss.json と標準出力の要約（forge/loss.py。MD本文には入れない）
 """
 from __future__ import annotations
@@ -37,7 +39,8 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", type=Path, default=ROOT / "sample")
     ap.add_argument("--out", type=Path, default=ROOT / "md")
-    ap.add_argument("--images", action="store_true")
+    ap.add_argument("--images", action="store_true", help="互換用（既定で画像化する）")
+    ap.add_argument("--no-images", action="store_true", help="スライド画像化をしない")
     ap.add_argument("--transcript", type=Path,
                     default=ROOT / "legacy/structured-prototype/work/image-transcript.md")
     args = ap.parse_args()
@@ -54,7 +57,8 @@ def main() -> int:
         elif ext in CONVERTERS:
             text = CONVERTERS[ext](p)
         elif ext == ".pptx":
-            text = pptx_md.convert(p, args.out / "slide-images" if args.images else None)
+            text, stats = pptx_md.convert_with_stats(
+                p, None if args.no_images else args.out / pptx_md.IMG_REL_DIR, args.out / "media" / p.name)
         elif ext == ".png":
             text = convert_image(p, args.transcript)
         else:

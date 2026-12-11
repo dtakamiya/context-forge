@@ -35,7 +35,7 @@ def test_pptx_arrows_connected_vs_unconnected():
     assert "コネクタではなく、接続情報は無い" in md          # 右矢印オートシェイプ
     assert "⇔" in md                                         # 双方向
     assert "矢尻は始点側のみ" in md                          # 向きが逆のコネクタ
-    assert "位置上の近接。接続ではない" in md
+    assert "距離 0.28 インチ。接続ではない" in md and "0.35インチ以内に候補なし" in md
 
 
 def test_pptx_overlap_group_notes_table():
@@ -88,7 +88,7 @@ def test_pptx_images_skipped_without_tools(monkeypatch=None):
 
 def test_pptx_image_refs_are_relative(monkeypatch=None):
     """生成時のMDに絶対パスを書かず、slide-images/ からの相対名だけを書くこと。"""
-    fake = [Path("/abs/elsewhere/flow-deck-%d.png" % i) for i in range(1, 6)]
+    fake = [Path("/abs/elsewhere/flow-deck-%d.png" % i) for i in range(1, 7)]
     orig = pptx_md.render_images
     pptx_md.render_images = lambda pptx, outdir: (fake, "")
     try:
@@ -96,9 +96,9 @@ def test_pptx_image_refs_are_relative(monkeypatch=None):
     finally:
         pptx_md.render_images = orig
     assert "/abs/elsewhere" not in md and "/tmp" not in md
-    assert "5枚を slide-images/ に生成" in md
+    assert "6枚を slide-images/ に生成" in md
     assert "スライド画像: slide-images/flow-deck-1.png" in md
-    assert "スライド画像: slide-images/flow-deck-5.png" in md
+    assert "スライド画像: slide-images/flow-deck-6.png" in md
 
 
 def test_xlsx_quirks():
@@ -546,11 +546,276 @@ def test_loss_report_docx_counts():
 def test_loss_report_pptx_and_xlsx_counts():
     from forge import loss
     p = loss.report(SAMPLE / "flow-deck.pptx")
-    assert p["connectors_unconnected"]["count"] == 1 and p["connectors_half_connected"]["count"] == 0
+    assert p["connectors_unconnected"]["count"] == 2 and p["connectors_half_connected"]["count"] == 0
     assert p["connectors_connected"]["count"] == 11
     x = loss.report(SAMPLE / "requirements.xlsx")
     assert x["empty_filled_cells"]["count"] == 8 and x["print_titles"]["count"] == 1
     assert loss.summary_line("loan-ledger.xlsx", loss.report(SAMPLE / "loan-ledger.xlsx")).endswith("喪失なし")
+
+
+# ---------------------------------------------------------------- 第2段: 矢印候補・画像・ガイド
+def _shape(sid, kind="sp", box=None, text="", prst="rect", **kw):
+    from forge.pptx_model import EMU_IN, Shape
+    s = Shape(sid, f"S{sid}", kind, sid, [], tuple(int(v * EMU_IN) for v in box) if box else None,
+              prst=prst, paragraphs=[text] if text else [])
+    for k, v in kw.items():
+        setattr(s, k, v)
+    return s
+
+
+def _slide(shapes):
+    from forge.pptx_model import EMU_IN, Slide
+    return Slide(1, "ppt/slides/slide1.xml", False, shapes, [], (int(13.33 * EMU_IN), int(7.5 * EMU_IN)))
+
+
+def _cxn(sid=1, begin=(1, 1), end=(3, 1), **kw):
+    from forge.pptx_model import EMU_IN
+    c = _shape(sid, "cxn", (begin[0], begin[1], end[0] - begin[0], 0.01), prst="line", **kw)
+    c.begin_pt = tuple(int(v * EMU_IN) for v in begin)
+    c.end_pt = tuple(int(v * EMU_IN) for v in end)
+    c.tail_arrow = True
+    return c
+
+
+def test_arrow_candidates_threshold_tie_and_background():
+    from forge import pptx_geom as g
+    c = _cxn()
+    near = _shape(2, box=(3.1, 0.8, 1, 0.4), text="近い")
+    rival = _shape(3, box=(3.13, 0.8, 1, 0.4), text="拮抗")
+    far = _shape(4, box=(0.2, 3, 1, 0.4), text="遠い")
+    bg = _shape(5, box=(0, 0.5, 12, 1))                    # 文字なし幅70%超 = 背景
+    box_all = _shape(6, box=(0.5, 0.5, 4, 1), text="全体を囲む枠")
+    hid = _shape(7, box=(3.0, 0.9, 0.5, 0.2), text="非表示", hidden=True)
+    sl = _slide([c, near, rival, far, bg, box_all, hid])
+    ends = {e.label: e for e in g.open_endpoints(c, sl)}
+    tip = ends["終点"]
+    assert tip.tie and [s.id for _, _, s in g.tied(tip)] == [2, 3]
+    assert "拮抗" in g.endpoint_text(tip) and "接続ではない" in g.endpoint_text(tip)
+    assert not ends["始点"].cands                            # 背景・全体枠・非表示は候補にしない
+    assert g.open_endpoints(_cxn(9, hidden=True), sl) == []
+
+
+def test_arrow_shape_rotation_flip_and_undetermined():
+    from forge import pptx_geom as g
+    down = _shape(2, box=(5, 2, 0.5, 1), prst="downArrow", rot=180.0)
+    eps = g.arrow_shape_endpoints(down)
+    assert eps[0].label == "先端" and eps[0].pt[1] < eps[1].pt[1] and "向き=上" in eps[0].basis
+    flipped = _shape(3, box=(5, 2, 1, 0.5), prst="rightArrow", flip_h=True)
+    assert "向き=左" in g.arrow_shape_endpoints(flipped)[0].basis
+    assert g.open_endpoints(_shape(4, box=(5, 2, 1, 1), prst="circularArrow"), _slide([])) is None
+
+
+def test_connector_rotation_applied_to_endpoints():
+    # 回転90度: 箱の右下角だった終点は中心まわり時計回りで左下側へ移る
+    from forge.pptx_model import _rotate
+    assert tuple(round(v) for v in _rotate(10, 0, 5, 5, 90)) == (10, 10)
+    assert tuple(round(v) for v in _rotate(10, 5, 5, 5, 180)) == (0, 5)
+
+
+def test_media_extraction_dedupe_and_transcript():
+    from forge import loss
+    with tempfile.TemporaryDirectory() as d:
+        md_dir = Path(d)
+        text, stats = pptx_md.convert_with_stats(SAMPLE / "flow-deck.pptx", None, md_dir / "media" / "flow-deck.pptx")
+        files = sorted((md_dir / "media" / "flow-deck.pptx").glob("*.png"))
+        assert len(files) == 2 and "参照=2箇所" in text          # 同じ画像2配置は1ファイル
+        rep = loss.report(SAMPLE / "flow-deck.pptx", stats)
+        assert rep["image_transcripts"]["untranscribed"] == 2 and rep["image_transcripts"]["pictures"] == 3
+        assert rep["slides_without_detected_lanes"]["lane_slides"] == 2
+        assert rep["connector_open_endpoints"]["with_candidate"] == 3
+        tr = files[0].with_suffix(".transcript.md")
+        tr.write_text("", encoding="utf-8")                       # 空は転記済みにしない
+        _, st2 = pptx_md.convert_with_stats(SAMPLE / "flow-deck.pptx", None, md_dir / "media" / "flow-deck.pptx")
+        assert loss.report(SAMPLE / "flow-deck.pptx", st2)["image_transcripts"]["transcribed"] == 0
+        tr.write_text("転記: LOAN REQUEST\n", encoding="utf-8")
+        text3, st3 = pptx_md.convert_with_stats(SAMPLE / "flow-deck.pptx", None, md_dir / "media" / "flow-deck.pptx")
+        assert loss.report(SAMPLE / "flow-deck.pptx", st3)["image_transcripts"]["transcribed"] == 1
+        assert "転記あり=" in text3 and "LOAN REQUEST" not in text3   # 正本に取り込まない
+
+
+def test_guide_template_verify_and_no_overwrite():
+    import forge_guide
+    from forge import pptx_guide
+    with tempfile.TemporaryDirectory() as d:
+        md_dir = Path(d)
+        can = pptx_md.convert(SAMPLE / "flow-deck.pptx")
+        (md_dir / "flow-deck.pptx.md").write_text(can, encoding="utf-8")
+        argv = sys.argv
+        sys.argv = ["forge_guide.py", "template", "--src", str(SAMPLE / "flow-deck.pptx"), "--md", str(md_dir)]
+        try:
+            assert forge_guide.main() == 0
+            dest = md_dir / "flow-deck.pptx.guide.md"
+            guide = dest.read_text(encoding="utf-8")
+            assert "正本が勝つ" in guide and "forge:mechanical slide=2" in guide and "利用者 / システム" in guide
+            dest.write_text(guide + "\nエージェントの記入\n", encoding="utf-8")
+            assert forge_guide.main() == 0                        # 既存はスキップ
+            assert "エージェントの記入" in dest.read_text(encoding="utf-8")
+        finally:
+            sys.argv = argv
+        sid = sorted(i for n, i in pptx_guide.canonical_ids(can) if n == 2)[0]
+        # スライド2のエージェント欄にだけ差し込む
+        head, sep, rest = guide.partition("<!-- forge:agent slide=2 -->")
+        good = head + sep + f"\n- 流れの読み [スライド2 図形id={sid}]" + rest
+        res = pptx_guide.verify(good, can)
+        assert res["ok"] and res["citations"] == 1 and res["slides_written"] == [2]
+        bad = good.replace(f"図形id={sid}]", "図形id=99999]")
+        assert not pptx_guide.verify(bad, can)["ok"]
+        uncited = head + sep + "\n- 引用の無い断定" + rest
+        assert pptx_guide.verify(uncited, can)["uncited_bullets"]
+
+
+# ---------------------------------------------------------------- svgBlip 等（手組み pptx）
+def _hand_pptx(path):
+    """a:blip に @r:embed が無く asvg:svgBlip だけの配置等、実物で踏んだ形を手組みXMLで再現する。"""
+    import zipfile
+    ns = ('xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+          'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+          'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+          'xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" '
+          'xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main"')
+    svg = lambda rid: (f'<a:extLst><a:ext uri="{{96DAC541-7B7A-43D3-8B79-37D633B846F1}}">'
+                       f'<asvg:svgBlip r:embed="{rid}"/></a:ext></a:extLst>')
+    layer = lambda rid: (f'<a:extLst><a:ext uri="{{BEBA8EAE-BF5A-486C-A8C5-ECC9F3942E4B}}">'
+                         f'<a14:imgProps><a14:imgLayer r:embed="{rid}"/></a14:imgProps></a:ext></a:extLst>')
+
+    def pic(sid, x, attrs="", inner=""):
+        return (f'<p:pic><p:nvPicPr><p:cNvPr id="{sid}" name="P{sid}"/></p:nvPicPr>'
+                f'<p:blipFill><a:blip{attrs}>{inner}</a:blip></p:blipFill>'
+                f'<p:spPr><a:xfrm><a:off x="{x}" y="914400"/><a:ext cx="914400" cy="914400"/></a:xfrm></p:spPr></p:pic>')
+
+    def slide(body):
+        return f'<p:sld {ns}><p:cSld><p:spTree>{body}</p:spTree></p:cSld></p:sld>'
+
+    def rels(items):
+        img = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
+        return ('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                + "".join(f'<Relationship Id="{i}" Type="{img}" Target="{tgt}"'
+                          + (' TargetMode="External"' if tgt.startswith("http") else "") + '/>'
+                          for i, tgt in items) + '</Relationships>')
+
+    text_sp = ('<p:sp><p:nvSpPr><p:cNvPr id="2" name="T"/></p:nvSpPr>'
+               '<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm></p:spPr>'
+               '<p:txBody><a:p><a:r><a:t>手組み本文</a:t></a:r></a:p></p:txBody></p:sp>')
+    s1 = text_sp + "".join([
+        pic(17, 0, inner=svg("rId1")),                                  # SVGだけ（a:blip に embed 無し）
+        pic(18, 1000000, ' r:embed="rId2"', svg("rId3")),               # 両方
+        pic(19, 2000000),                                               # 参照なし
+        pic(20, 3000000, ' r:embed="rId4"'),                            # パーツ欠落
+        pic(21, 4000000, ' r:link="rId5"'),                             # 外部リンク
+        pic(22, 5000000, ' r:embed="rId999"'),                          # rels に無い rId
+        pic(23, 6000000, ' r:embed="rId6"', layer("rId7")),             # 表示用＋画像レイヤー
+        pic(24, 7000000, inner=svg("rId1")),                            # 同じSVGの再配置
+    ])
+    s2 = "".join([
+        pic(17, 0, inner=svg("rId1")),                                  # 同じidで別のSVG
+        pic(19, 1000000),                                               # 同じidで参照なし（集約しない）
+        pic(25, 2000000, inner=layer("rId2")),                          # レイヤーだけ
+    ])
+    pres = (f'<p:presentation {ns}><p:sldSz cx="12192000" cy="6858000"/>'
+            '<p:sldIdLst><p:sldId id="256" r:id="rId1"/><p:sldId id="257" r:id="rId2"/></p:sldIdLst></p:presentation>')
+    sld = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide"
+    pres_rels = ('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                 f'<Relationship Id="rId1" Type="{sld}" Target="slides/slide1.xml"/>'
+                 f'<Relationship Id="rId2" Type="{sld}" Target="slides/slide2.xml"/></Relationships>')
+    svg_ns = 'xmlns="http://www.w3.org/2000/svg"'
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("ppt/presentation.xml", pres)
+        z.writestr("ppt/_rels/presentation.xml.rels", pres_rels)
+        z.writestr("ppt/slides/slide1.xml", slide(s1))
+        z.writestr("ppt/slides/slide2.xml", slide(s2))
+        z.writestr("ppt/slides/_rels/slide1.xml.rels", rels([
+            ("rId1", "../media/image1.svg"), ("rId2", "../media/image1.png"),
+            ("rId3", "../media/image2.svg"), ("rId4", "../media/gone.png"),
+            ("rId5", "https://example.invalid/x.png"), ("rId6", "../media/image2.png"),
+            ("rId7", "../media/hdphoto1.wdp")]))
+        z.writestr("ppt/slides/_rels/slide2.xml.rels", rels([
+            ("rId1", "../media/image3.svg"), ("rId2", "../media/hdphoto2.wdp")]))
+        z.writestr("ppt/media/image1.svg",
+                   f'<svg {svg_ns}><text>SVGだけのラベル</text><text><tspan>二つ目</tspan></text><text> </text></svg>')
+        z.writestr("ppt/media/image2.svg", f'<svg {svg_ns}><path d="M0 0h1v1z"/></svg>')
+        z.writestr("ppt/media/image3.svg", f'<svg {svg_ns}><text>別スライドのSVG</text></svg>')
+        z.writestr("ppt/media/image1.png", b"\x89PNG-fake-1")
+        z.writestr("ppt/media/image2.png", b"\x89PNG-fake-2")
+        z.writestr("ppt/media/hdphoto1.wdp", b"WDP-1")
+        z.writestr("ppt/media/hdphoto2.wdp", b"WDP-2")
+    return path
+
+
+def test_svgblip_extraction_both_and_no_false_aggregation():
+    from forge import loss, pptx_guide
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        src = _hand_pptx(d / "hand.pptx")
+        text, stats = pptx_md.convert_with_stats(src, None, d / "media" / "hand.pptx")
+        files = sorted(q.name for q in (d / "media" / "hand.pptx").iterdir())
+        assert len([f for f in files if f.endswith(".svg")]) == 3, files     # SVGだけ・両方・別スライド
+        assert len([f for f in files if f.endswith(".png")]) == 2
+        assert not [f for f in files if f.endswith(".wdp")]                   # imgLayer は記録のみ
+        rep = loss.report(src, stats)
+        ms = rep["image_transcripts"]
+        assert (ms["pictures"], ms["display_references"], ms["svg_references"]) == (11, 9, 4), ms
+        assert (ms["unique_media"], ms["unique_svg_media"], ms["extracted"], ms["untranscribed"]) == (5, 3, 5, 5)
+        assert (ms["external_links"], ms["img_layer_references"], ms["img_layer_unique_media"]) == (1, 2, 2)
+        assert (ms["missing_part_references"], ms["unresolved_rel_references"],
+                ms["unreferenced_pictures"]) == (1, 1, 3)
+        assert rep["image_references_unresolved"]["count"] == 5
+        assert rep["image_layer_references"]["count"] == 2
+        sv = rep["svg_text_elements"]
+        assert (sv["count"], sv["text_elements_total"], sv["svg_media"], sv["svg_media_with_text"]) == (3, 4, 3, 2), sv
+        # SVGだけの配置を「参照先が無い」と書かない。両方ある配置は両方出す
+        line17 = [x for x in text.splitlines() if x.startswith("> 【変換器】id=17:")][0]
+        assert "asvg:svgBlip" in line17 and "ppt/media/image1.svg" in line17 and "見つからない" not in line17
+        assert "SVG内<text>要素=3（うち空でない2" in line17 and ".transcript.md" in line17
+        line18 = [x for x in text.splitlines() if x.startswith("> 【変換器】id=18:")][0]
+        assert "画像参照[a:blip]" in line18 and "画像参照[asvg:svgBlip]" in line18
+        assert "ppt/media/image1.png" in line18 and "ppt/media/image2.svg" in line18
+        # 同じSVGは1項目に参照2箇所、参照なしは配置ごとに別項目（idが同じでも集約しない）
+        assert "参照=2箇所（スライド1 id=17[asvg:svgBlip], スライド1 id=24[asvg:svgBlip]）" in text
+        for loc in ("スライド1 id=19", "スライド2 id=19", "スライド2 id=25"):
+            assert f"(表示用参照なし {loc})" in text, loc
+        assert "参照先パーツ ppt/media/gone.png が無い" in text
+        assert "rId999 がこのスライドの rels に無い" in text
+        assert "外部リンク画像=https://example.invalid/x.png" in text
+        assert "ppt/media/hdphoto1.wdp" in text and "抽出・転記の対象外（記録のみ）" in text
+        # SVG の本文は正本に入れない（件数だけ）ので、忠実度検証は欠落0・余分0のまま
+        assert "SVGだけのラベル" not in text and "別スライドのSVG" not in text
+        (d / "hand.pptx.md").write_text(text, encoding="utf-8")
+        chk = vf.check_one(src, d / "hand.pptx.md")
+        assert chk["missing"] == 0 and chk["residue_chars"] == 0, chk
+        assert "asvg:svgBlip" in pptx_guide.template(src, d)
+        # SVG にも転記置き場がある
+        svg_file = next((d / "media" / "hand.pptx").glob("*.svg"))
+        (d / "media" / "hand.pptx" / (svg_file.stem + ".transcript.md")).write_text("転記\n", encoding="utf-8")
+        _, st2 = pptx_md.convert_with_stats(src, None, d / "media" / "hand.pptx")
+        assert loss.report(src, st2)["image_transcripts"]["transcribed"] == 1
+
+
+def test_guide_verify_catches_uncited_prose_and_group_id_is_not_citable():
+    from forge import pptx_guide
+    can = _pptx()
+    sid = sorted(i for n, i in pptx_guide.canonical_ids(can) if n == 2)[0]
+    body = (f"<!-- forge:agent slide=2 -->\n- 読み [スライド2 図形id={sid}]\n"
+            "引用の無い地の文の断定\n### 見出しだけ\n<!-- /forge:agent -->")
+    res = pptx_guide.verify(body, can)
+    assert not res["ok"] and len(res["uncited_lines"]) == 2, res
+    ok = pptx_guide.verify(f"<!-- forge:agent slide=2 -->\n<!-- 案内\n複数行コメント -->\n"
+                           f"- 読み [スライド2 図形id={sid}]\n<!-- /forge:agent -->", can)
+    assert ok["ok"], ok
+    groups = [(sl.index, s.id) for sl in pptx_model.load(SAMPLE / "flow-deck.pptx")
+              for s in sl.shapes if s.kind == "group"]
+    assert groups and not (set(groups) & pptx_guide.canonical_ids(can))   # id はスライド内でしか一意でない
+
+
+def test_endpoint_on_boundary_is_distance_zero():
+    from forge import pptx_geom as g
+    from forge.pptx_model import EMU_IN
+    c = _cxn(begin=(1, 1), end=(3, 1))
+    edge = _shape(2, box=(3, 0.8, 1, 0.4), text="境界")       # 終点が左辺のちょうど上
+    sl = _slide([c, edge])
+    tip = {e.label: e for e in g.open_endpoints(c, sl)}["終点"]
+    assert [(d, ins, s.id) for d, ins, s in tip.cands] == [(0.0, True, 2)]
+    assert "内部（境界上を含む）" in g.endpoint_text(tip)
+    assert g._dist((3 * EMU_IN, 1 * EMU_IN), edge.box) == (0.0, True)
 
 
 if __name__ == "__main__":

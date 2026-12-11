@@ -1,8 +1,8 @@
-<!-- forge-md 1.1 | source: flow-deck.pptx | type: pptx | sha256: ee5f07b5af5a929d -->
+<!-- forge-md 1.2 | source: flow-deck.pptx | type: pptx | sha256: ff4282d60102f8c5 -->
 > 【変換器】このファイルは元資料の忠実な文字起こしである。要約・言い換え・補完はしていない。原文以外の可視文言は『> 【変換器】』行と『〔…〕』見出しだけ。出所は <!-- src: --> コメント。
 
 > 【変換器】読み順は図形の位置からの近似（方式は DESIGN.md / pptx_md.py 冒頭）。矢印の接続関係は接続情報(stCxn/endCxn)による事実。スライドマスタ・レイアウト上の固定文言は対象外。
-> 【変換器】スライド画像: 5枚を slide-images/ に生成
+> 【変換器】スライド画像: 6枚を slide-images/ に生成
 
 ## 〔スライド 1〕
 <!-- src: flow-deck.pptx | スライド1 | ppt/slides/slide1.xml -->
@@ -134,11 +134,14 @@
 ### 〔レーン: 総務窓口〕
 <!-- src: flow-deck.pptx | スライド2 | 図形id=32 name='Shape 32' z=30 -->
 > 【変換器】id=32: 矢印の図形(rightArrow)。コネクタではなく、接続情報は無い; 位置=(4.0,5.5) 大きさ=1.2x0.4インチ; 中心点がレーン『総務窓口』の枠内; 塗り=DDDDDD
+> 【変換器】端点の候補: id=32 先端 描画上の向き=右（prst=rightArrow の定義上の端に反転・回転なし）: 0.35インチ以内に候補なし
+> 【変換器】端点の候補: id=32 後端: 0.35インチ以内に候補なし
 返却へ？
 
 <!-- src: flow-deck.pptx | スライド2 | 図形id=31 name='Shape 31' z=29 -->
 > 【変換器】未接続の矢印 id=31: どの図形にも接続されていない; 位置=(8.6,6.4) 大きさ=1.4x0.0インチ; 中心点がレーン『総務窓口』の枠内
-> 【変換器】始点の近く(0.28インチ)に「窓口で受け渡し QRコードと社員証を読取」(id=20)がある（位置上の近接。接続ではない）
+> 【変換器】端点の候補: id=31 始点: 候補 「窓口で受け渡し QRコードと社員証を読取」(id=20)（距離 0.28 インチ。接続ではない）
+> 【変換器】端点の候補: id=31 終点（矢尻あり）: 0.35インチ以内に候補なし
 
 <!-- src: flow-deck.pptx | スライド2 | 図形id=20 name='Shape 20' z=18 -->
 > 【変換器】id=20: 図形; 位置=(10.2,5.4) 大きさ=2.2x0.8インチ; 中心点がレーン『総務窓口』の枠内; 塗り=FFFFFF; 文字色=000000
@@ -270,3 +273,41 @@ QRコードと社員証を読取
 ### 〔スピーカーノート〕
 <!-- src: flow-deck.pptx | スライド5 | ノート -->
 ノート: 運用開始は総務部長の判断で遅れる可能性あり。移行データは旧Excel台帳（約300件）。
+
+## 〔スライド 6〕
+<!-- src: flow-deck.pptx | スライド6 | ppt/slides/slide6.xml -->
+> 【変換器】スライド画像: slide-images/flow-deck-6.png
+### 〔本文〕
+<!-- src: flow-deck.pptx | スライド6 | 図形id=2 name='Shape 2' z=0 -->
+> 【変換器】id=2: 図形; 位置=(0.5,0.3) 大きさ=9.0x0.6インチ; 文字色=000000
+画面イメージ
+
+<!-- src: flow-deck.pptx | スライド6 | 図形id=3 name='Shape 3' z=1 -->
+> 【変換器】id=3: 画像; 位置=(0.5,1.5) 大きさ=4.0x2.5インチ; 代替テキスト=貸出申請画面のイメージ; 画像内の文字は正本に未抽出（SVGの<text>も件数だけ）; 画像参照[a:blip]: メディア=ppt/media/image1.png sha256先頭16=e6740b554e1bc039; 抽出先=media/flow-deck.pptx/e6740b554e1bc039.png; 転記なし（置き場=media/flow-deck.pptx/e6740b554e1bc039.transcript.md）
+
+<!-- src: flow-deck.pptx | スライド6 | 図形id=6 name='Shape 6' z=4 -->
+> 【変換器】未接続の矢印 id=6: どの図形にも接続されていない; 位置=(4.6,2.75) 大きさ=4.1x0.0インチ
+> 【変換器】端点の候補: id=6 始点: 候補 画像(id=3)（距離 0.10 インチ。接続ではない）
+> 【変換器】端点の候補: id=6 終点（矢尻あり）: 候補 画像(id=4)（距離 0.00 インチ（端点がこの図形の外接矩形の内部（境界上を含む））。接続ではない）
+
+<!-- src: flow-deck.pptx | スライド6 | 図形id=4 name='Shape 4' z=2 -->
+> 【変換器】id=4: 画像; 位置=(8.5,1.5) 大きさ=4.0x2.5インチ; 代替テキスト=image.png; 画像内の文字は正本に未抽出（SVGの<text>も件数だけ）; 画像参照[a:blip]: メディア=ppt/media/image1.png sha256先頭16=e6740b554e1bc039; 抽出先=media/flow-deck.pptx/e6740b554e1bc039.png; 転記なし（置き場=media/flow-deck.pptx/e6740b554e1bc039.transcript.md）
+
+<!-- src: flow-deck.pptx | スライド6 | 図形id=7 name='Shape 7' z=5 -->
+> 【変換器】id=7: 矢印の図形(downArrow)。コネクタではなく、接続情報は無い; 位置=(6.2,4.0) 大きさ=0.5x0.5インチ; 回転=180°
+> 【変換器】端点の候補: id=7 先端 描画上の向き=上（prst=downArrow の定義上の端に回転180°を適用）: 0.35インチ以内に候補なし
+> 【変換器】端点の候補: id=7 後端: 候補 画像(id=5)（距離 0.10 インチ。接続ではない）
+
+<!-- src: flow-deck.pptx | スライド6 | 図形id=5 name='Shape 5' z=3 -->
+> 【変換器】id=5: 画像; 位置=(4.75,4.6) 大きさ=3.5x2.2インチ; 代替テキスト=image.png; 画像内の文字は正本に未抽出（SVGの<text>も件数だけ）; 画像参照[a:blip]: メディア=ppt/media/image2.png sha256先頭16=c14515ccdeb121da; 抽出先=media/flow-deck.pptx/c14515ccdeb121da.png; 転記なし（置き場=media/flow-deck.pptx/c14515ccdeb121da.transcript.md）
+
+### 〔矢印・接続の一覧〕
+> 【変換器】コネクタ1本（うち片側または両側が未接続 1本）
+> 【変換器】未接続の矢印 id=6: どの図形にも接続されていない
+
+## 〔画像一覧〕
+> 【変換器】p:pic をメディア単位にまとめた一覧。同じバイト列の画像は1つにまとめ、参照箇所と参照の種類を並べる（表示用は a:blip と asvg:svgBlip の2経路があり、両方ある配置は両方出す。a14:imgLayer は記録のみ。表示用参照の無い配置は配置ごとに1項目）。画像内の文字は正本に機械抽出していない（SVGの<text>は件数だけ）。転記はエージェントの視覚読み取りで、正本には取り込まない
+<!-- src: flow-deck.pptx | 画像 ppt/media/image1.png -->
+> 【変換器】メディア=ppt/media/image1.png sha256先頭16=e6740b554e1bc039; 抽出先=media/flow-deck.pptx/e6740b554e1bc039.png; 転記なし（置き場=media/flow-deck.pptx/e6740b554e1bc039.transcript.md）; 参照=2箇所（スライド6 id=3[a:blip], スライド6 id=4[a:blip]）
+<!-- src: flow-deck.pptx | 画像 ppt/media/image2.png -->
+> 【変換器】メディア=ppt/media/image2.png sha256先頭16=c14515ccdeb121da; 抽出先=media/flow-deck.pptx/c14515ccdeb121da.png; 転記なし（置き場=media/flow-deck.pptx/c14515ccdeb121da.transcript.md）; 参照=1箇所（スライド6 id=5[a:blip]）

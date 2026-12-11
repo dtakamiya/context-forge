@@ -15,11 +15,26 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from dataclasses import dataclass, field
+
+from . import pptx_geom as g
+from . import pptx_media as media
 from . import pptx_model as m
 from .markup import cell_text, front_matter, md_table, note, src, struct_heading
 
-NEAR_EMU = int(0.35 * m.EMU_IN)
 OVERLAP_MIN = 0.2
+
+
+@dataclass
+class PptxStats:
+    """喪失レポート用（loss.pptx）。数え方は loss.py の method に書く。"""
+    open_ends: list = field(default_factory=list)       # 接続情報の無いコネクタ端点 [Endpoint]
+    arrow_shape_ends: list = field(default_factory=list)  # 矢印オートシェイプの端点 [Endpoint]
+    arrow_shapes_undetermined: int = 0                  # 端点を決められない矢印図形（曲線・U字等）
+    lane_slides: int = 0
+    lanes: int = 0
+    slides: int = 0
+    media: list = field(default_factory=list)
 
 
 def _center(b):
@@ -95,24 +110,7 @@ def order(shapes, slide_w):
     return lanes, seq
 
 
-def _label(s):
-    t = " ".join(x.strip() for x in s.paragraphs if x.strip())
-    t = t if len(t) <= 24 else t[:24] + "…"
-    return f"「{t}」(id={s.id})" if t else f"文字なし図形(id={s.id}, {s.prst or s.kind})"
-
-
-def _near(pt, shapes, exclude):
-    best = None
-    for s in shapes:
-        if s.id in exclude or s.kind in ("cxn", "group") or not s.box or not _has_text(s) and not s.prst:
-            continue
-        b = s.box
-        dx = max(b[0] - pt[0], 0, pt[0] - (b[0] + b[2]))
-        dy = max(b[1] - pt[1], 0, pt[1] - (b[1] + b[3]))
-        d = (dx * dx + dy * dy) ** 0.5
-        if d <= NEAR_EMU and (best is None or d < best[0]) and _has_text(s):
-            best = (d, s)
-    return best
+_label = g.shape_label
 
 
 def _facts(s, lane, slide, lanes_frames) -> list:
@@ -160,11 +158,11 @@ def _overlaps(s, slide, lane_ids) -> list:
     return out
 
 
-def _edge(s, byid) -> str:
+def edge_text(s, byid) -> str:
     A_, B_ = byid.get(s.begin_id), byid.get(s.end_id)
     both = s.begin_id is not None and s.end_id is not None
-    la = _label(A_) if A_ else None
-    lb = _label(B_) if B_ else None
+    la = _label(A_) if A_ else (f"スライド上に無い図形(id={s.begin_id})" if s.begin_id is not None else None)
+    lb = _label(B_) if B_ else (f"スライド上に無い図形(id={s.end_id})" if s.end_id is not None else None)
     if both:
         if s.tail_arrow and not s.head_arrow:
             return f"接続矢印 id={s.id}: {la} → {lb}"
@@ -180,37 +178,39 @@ def _edge(s, byid) -> str:
     return f"片側のみ接続の線 id={s.id}: {side}だけ {la or lb} に接続（もう一端は未接続）"
 
 
-def _edge_nearby(s, slide) -> list:
-    out = []
-    for lab, pt in (("始点", s.begin_pt), ("終点", s.end_pt)):
-        if pt is None:
-            continue
-        hit = _near(pt, slide.shapes, {s.id})
-        if hit:
-            out.append(f"{lab}の近く({m.inch(hit[0])}インチ)に{_label(hit[1])}がある（位置上の近接。接続ではない）")
-    return out
+def _rotation_facts(s) -> list:
+    f = []
+    if s.rot:
+        f.append(f"回転={s.rot:g}°")
+    if s.kind == "sp" and (s.flip_h or s.flip_v):
+        f.append("反転=" + ",".join(t for t, on in (("flipH", s.flip_h), ("flipV", s.flip_v)) if on))
+    if s.rotated_in_group:
+        f.append("回転/反転したグループ内（グループの回転・反転は座標に未反映。位置は近似）")
+    return f
 
 
-def _shape_block(s, slide, fname, lane, lanes, byid, lane_ids) -> list:
+def _shape_block(s, slide, fname, lane, ctx) -> list:
     out = [src(fname, f"スライド{slide.index} | 図形id={s.id} name={s.name!r} z={s.z}")]
-    facts = _facts(s, lane, slide, lanes)
+    facts = _facts(s, lane, slide, None) + _rotation_facts(s)
+    ends = g.open_endpoints(s, slide, ctx.lane_frame_ids)
     if s.kind == "cxn":
-        out.append(note(_edge(s, byid) + "; " + "; ".join(facts)))
-        if s.begin_id is None or s.end_id is None:
-            for t in _edge_nearby(s, slide):
-                out.append(note(t))
+        out.append(note(edge_text(s, ctx.byid) + "; " + "; ".join(facts)))
+        ctx.stats.open_ends += ends
+        out += [note("端点の候補: " + g.endpoint_text(e)) for e in ends]
         return out + [""]
     if s.kind == "sp" and m.is_arrow_geom(s.prst):
         facts.insert(0, f"矢印の図形({s.prst})。コネクタではなく、接続情報は無い")
-        for lab, pt in (("左端", (s.box[0], s.box[1] + s.box[3] // 2)), ("右端", (s.box[0] + s.box[2], s.box[1] + s.box[3] // 2))) if s.box else []:
-            hit = _near(pt, [x for x in slide.shapes if x.id != s.id], {s.id})
-            if hit:
-                facts.append(f"{lab}の近くに{_label(hit[1])}（位置上の近接。接続ではない）")
+        if ends is None:
+            ctx.stats.arrow_shapes_undetermined += 1
+            facts.append("この種類の矢印図形は端点・向きを計算していない（候補なし扱い）")
+        else:
+            ctx.stats.arrow_shape_ends += ends
     elif s.kind == "pic":
         facts.insert(0, "画像")
         if s.alt:
             facts.append(f"代替テキスト={s.alt}")
-        facts.append("画像内の文字は未取得")
+        facts.append("画像内の文字は正本に未抽出（SVGの<text>も件数だけ）")
+        facts += [media.ref_text(role, md_) for role, md_ in ctx.media.get((slide.index, s.id), [])]
     elif s.kind == "other-frame":
         facts.insert(0, "表以外のフレーム(グラフ/SmartArt等)。内容は未取得")
     elif s.kind == "table":
@@ -220,7 +220,9 @@ def _shape_block(s, slide, fname, lane, lanes, byid, lane_ids) -> list:
     else:
         facts.insert(0, f"文字なし図形({s.prst})")
     out.append(note(f"id={s.id}: " + "; ".join(facts)))
-    for t in _overlaps(s, slide, lane_ids):
+    if s.kind == "sp" and ends:
+        out += [note("端点の候補: " + g.endpoint_text(e)) for e in ends]
+    for t in _overlaps(s, slide, ctx.lane_ids):
         out.append(note(f"id={s.id}: " + t))
     if s.kind == "table" and s.table:
         out += md_table([[cell_text(c) for c in row] for row in s.table])
@@ -247,39 +249,90 @@ def render_images(pptx: Path, outdir: Path):
                        check=True, capture_output=True, timeout=180)
     except (subprocess.SubprocessError, OSError) as e:
         return None, f"画像化に失敗: {e}"
-    return sorted(outdir.glob(pptx.stem + "-*.png")), ""
+    import re as _re
+    got = [(int(mt.group(1)), q) for q in outdir.glob(pptx.stem + "-*.png")
+           if (mt := _re.fullmatch(_re.escape(pptx.stem) + r"-(\d+)\.png", q.name))]
+    return [q for _, q in sorted(got)], ""
 
 
 # MD からの相対参照。MD は md/ 直下に置かれ、画像は md/slide-images/ に生成される。
 IMG_REL_DIR = "slide-images"
 
 
-def convert(path: Path, image_dir: Path = None) -> str:
+@dataclass
+class _Ctx:
+    byid: dict
+    lane_ids: frozenset
+    media: dict
+    stats: PptxStats
+    lane_frame_ids: frozenset = frozenset()
+
+
+def convert(path: Path, image_dir: Path = None, media_dir: Path = None) -> str:
+    return convert_with_stats(path, image_dir, media_dir)[0]
+
+
+def convert_with_stats(path: Path, image_dir: Path = None, media_dir: Path = None):
+    """media_dir を渡すと p:pic のメディアを抽出し、MD からは media_dir の名前を前置した相対パスで参照する
+    （MD は media_dir の親ディレクトリに置かれる前提）。"""
     slides = m.load(path)
+    stats = PptxStats(slides=len(slides))
+    stats.media = media.collect(path, slides, media_dir, _rel_prefix(media_dir))
     out = front_matter(path, "pptx")
     out.append(note("読み順は図形の位置からの近似（方式は DESIGN.md / pptx_md.py 冒頭）。矢印の接続関係は接続情報(stCxn/endCxn)による事実。"
                     "スライドマスタ・レイアウト上の固定文言は対象外。"))
     imgs, why = (None, "画像化は指定されていない")
     if image_dir is not None:
         imgs, why = render_images(path, image_dir)
+        if imgs is not None and len(imgs) != len(slides):
+            # 非表示スライド等でPDFのページ数と食い違うと、スライドとの対応がずれる。対応付けない。
+            imgs, why = None, f"生成枚数{len(imgs)}がスライド数{len(slides)}と食い違うため対応付けを中止（非表示スライド等）"
     out.append(note("スライド画像: " + (f"{len(imgs)}枚を {IMG_REL_DIR}/ に生成" if imgs else f"未生成（{why}）。"
                     "別環境で `python3 tools/forge_md.py --images` を実行すれば生成できる")))
     out.append("")
+    by = media.by_shape(stats.media)
     for sl in slides:
-        out += _slide(sl, path.name, imgs)
-    return "\n".join(out).rstrip() + "\n"
+        out += _slide(sl, path.name, imgs, by, stats)
+    out += _media_section(stats.media, path.name)
+    return "\n".join(out).rstrip() + "\n", stats
 
 
-def _slide(sl, fname, imgs) -> list:
+def _rel_prefix(media_dir):
+    """MD（media_dir の親の親に置かれる）からの相対パス接頭辞。例: md/media/x.pptx/ -> media/x.pptx/"""
+    if media_dir is None:
+        return ""
+    return f"{media_dir.parent.name}/{media_dir.name}/"
+
+
+def _media_section(media_list, fname) -> list:
+    if not media_list:
+        return []
+    out = [struct_heading("画像一覧"),
+           note("p:pic をメディア単位にまとめた一覧。同じバイト列の画像は1つにまとめ、参照箇所と参照の種類を並べる"
+                "（表示用は a:blip と asvg:svgBlip の2経路があり、両方ある配置は両方出す。a14:imgLayer は記録のみ。"
+                "表示用参照の無い配置は配置ごとに1項目）。"
+                "画像内の文字は正本に機械抽出していない（SVGの<text>は件数だけ）。"
+                "転記はエージェントの視覚読み取りで、正本には取り込まない")]
+    for md_ in media_list:
+        refs = ", ".join(f"スライド{si} id={s.id}" + (f"[{role}]" if role else "") for si, s, role in md_.refs)
+        out.append(src(fname, f"画像 {md_.part}"))
+        out.append(note(f"{media.status_text(md_)}; 参照={len(md_.refs)}箇所（{refs}）"))
+    return out + [""]
+
+
+def _slide(sl, fname, imgs, media_by_shape, stats) -> list:
     out = [struct_heading(f"スライド {sl.index}"), src(fname, f"スライド{sl.index} | {sl.path}")]
     if sl.hidden:
         out.append(note("このスライドは非表示スライド(show=0)"))
     if imgs and sl.index <= len(imgs):
         out.append(note(f"スライド画像: {IMG_REL_DIR}/{imgs[sl.index - 1].name}"))
     lanes, seq = order(sl.shapes, sl.size[0])
-    byid = {s.id: s for s in sl.shapes}
-    lane_ids = {x.id for _, _, f, h in lanes for x in (f, h)}
+    ctx = _Ctx({s.id: s for s in sl.shapes}, frozenset(x.id for _, _, f, h in lanes for x in (f, h)),
+               media_by_shape, stats, frozenset(f.id for _, _, f, _ in lanes))
+    byid = ctx.byid
     if lanes:
+        stats.lane_slides += 1
+        stats.lanes += len(lanes)
         out.append(note("検出したレーン(上から): " + " / ".join(n for n, *_ in lanes)
                         + "。レーン枠・レーン見出しの図形は下の各レーン見出しに畳んだ"))
         for _, _, f, h in lanes:
@@ -292,14 +345,14 @@ def _slide(sl, fname, imgs) -> list:
         title = {None: "レーン外" if lanes else "本文", "__nobox__": "位置不明の図形"}.get(lane, f"レーン: {lane}")
         out.append(struct_heading(title, 3))
         for s in items:
-            out += _shape_block(s, sl, fname, lane if lane != "__nobox__" else None, lanes, byid, lane_ids)
+            out += _shape_block(s, sl, fname, lane if lane != "__nobox__" else None, ctx)
     edges = [s for s in sl.shapes if s.kind == "cxn"]
     if edges:
         un = [s for s in edges if s.begin_id is None or s.end_id is None]
         out.append(struct_heading("矢印・接続の一覧", 3))
         out.append(note(f"コネクタ{len(edges)}本（うち片側または両側が未接続 {len(un)}本）"))
         for s in edges:
-            out.append(note(_edge(s, byid)))
+            out.append(note(edge_text(s, byid)))
         out.append("")
     if sl.notes:
         out.append(struct_heading("スピーカーノート", 3))

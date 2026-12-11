@@ -12,6 +12,8 @@ A = "http://schemas.openxmlformats.org/drawingml/2006/main"
 P = "http://schemas.openxmlformats.org/presentationml/2006/main"
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 PR = "http://schemas.openxmlformats.org/package/2006/relationships"
+ASVG = "http://schemas.microsoft.com/office/drawing/2016/SVG/main"   # Office SVG 拡張 asvg:svgBlip
+A14 = "http://schemas.microsoft.com/office/drawing/2010/main"        # a14:imgProps/a14:imgLayer
 EMU_IN = 914400.0
 
 
@@ -46,6 +48,24 @@ class Shape:
     table_merges: list = None
     alt: str = ""
     placeholder: str = ""
+    rot: float = 0.0               # 時計回りの回転（度）。xfrm@rot/60000
+    flip_h: bool = False
+    flip_v: bool = False
+    rotated_in_group: bool = False  # 回転/反転したグループの中（子の座標は未補正。近似）
+    # 画像（p:pic）。1配置が複数のメディアを指すことがある（下記 _pic_refs）
+    media_refs: list = field(default_factory=list)  # [(参照の種類, パーツ名 | "external:URL" | "unresolved:rId")]
+
+    def vis_box(self):
+        """描画上の外接矩形（回転を反映した軸平行の箱）。box が無ければ None。"""
+        if not self.box:
+            return None
+        if not self.rot % 180:
+            return self.box
+        x, y, w, h = self.box
+        cx, cy = x + w / 2.0, y + h / 2.0
+        pts = [_rotate(px, py, cx, cy, self.rot) for px, py in ((x, y), (x + w, y), (x, y + h), (x + w, y + h))]
+        xs, ys = [q[0] for q in pts], [q[1] for q in pts]
+        return (min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
 
 
 @dataclass
@@ -56,6 +76,16 @@ class Slide:
     shapes: list
     notes: list
     size: tuple
+
+
+def _rotate(x, y, cx, cy, deg):
+    """画面座標（y 下向き）で中心 (cx,cy) まわりに時計回り deg 度回す。OOXML の rot と同じ向き。"""
+    import math
+    if not deg % 360:
+        return (x, y)
+    t = math.radians(deg)
+    dx, dy = x - cx, y - cy
+    return (cx + dx * math.cos(t) - dy * math.sin(t), cy + dx * math.sin(t) + dy * math.cos(t))
 
 
 def _xfrm(el):
@@ -71,6 +101,10 @@ def _read_xfrm(x):
         return None, False, False
     box = (int(off.get("x")), int(off.get("y")), int(ext.get("cx")), int(ext.get("cy")))
     return box, x.get("flipH") == "1", x.get("flipV") == "1"
+
+
+def _rot(x) -> float:
+    return (int(x.get("rot", "0")) / 60000.0) % 360 if x is not None else 0.0
 
 
 def para_texts(txbody) -> list:
@@ -130,9 +164,11 @@ def _table(gf):
 
 
 class _Walker:
-    def __init__(self, layout_boxes):
+    def __init__(self, layout_boxes, rels=None):
         self.shapes, self.z = [], 0
         self.layout_boxes = layout_boxes
+        self.rels = rels or {}
+        self.rot_groups = set()   # 回転・反転を持つグループの id（子の座標は補正しない）
 
     def walk(self, container, tf, path):
         """tf = (ox, oy, sx, sy): 子座標 -> スライド絶対座標の変換 x' = ox + (x-?)... 展開済みの形で持つ。"""
@@ -163,9 +199,14 @@ class _Walker:
             new_tf = (tf[0] + (ox - qx * sx) * tf[2], tf[1] + (oy - qy * sy) * tf[3], sx * tf[2], sy * tf[3])
         else:
             new_tf = tf
-        self.shapes.append(Shape(gid, nv.get("name", ""), "group", self.z, list(path),
-                                 tuple(int(round(v)) for v in box_abs) if box_abs else None,
-                                 hidden=nv.get("hidden") == "1"))
+        g = Shape(gid, nv.get("name", ""), "group", self.z, list(path),
+                  tuple(int(round(v)) for v in box_abs) if box_abs else None,
+                  hidden=nv.get("hidden") == "1")
+        if x is not None and (_rot(x) or x.get("flipH") == "1" or x.get("flipV") == "1"):
+            g.rot, g.flip_h, g.flip_v = _rot(x), x.get("flipH") == "1", x.get("flipV") == "1"
+            self.rot_groups.add(gid)
+        g.rotated_in_group = any(i in self.rot_groups for i in path)
+        self.shapes.append(g)
         self.z += 1
         self.walk(el, new_tf, path + [gid])
 
@@ -189,6 +230,10 @@ class _Walker:
                   self.z, list(path), box, hidden=nv.get("hidden") == "1",
                   alt=nv.get("descr", ""), placeholder=placeholder)
         self.z += 1
+        s.rot, s.flip_h, s.flip_v = _rot(xf), fh, fv
+        s.rotated_in_group = any(i in self.rot_groups for i in path)
+        if tag == "pic":
+            s.media_refs = self._pic_refs(el)
         geom = sppr.find(a("prstGeom")) if sppr is not None else None
         s.prst = geom.get("prst", "") if geom is not None else ("" if sppr is None or sppr.find(a("custGeom")) is None else "custGeom")
         s.fill = _solid_fill(sppr)
@@ -203,6 +248,39 @@ class _Walker:
             self._connector(el, s, sppr, box, fh, fv)
         self.shapes.append(s)
 
+    def _pic_refs(self, el) -> list:
+        """p:pic のメディア参照を全部拾う。表示用は a:blip と asvg:svgBlip の2経路ある。
+
+        - a:blip/@r:embed（PNG等の埋め込み）/ @r:link（外部リンク）
+        - asvg:svgBlip/@r:embed（a:blip の a:extLst 内にある Office SVG 拡張）。
+          a:blip に @r:embed が無く SVG だけの配置が実物にある（identity.pptx の
+          187配置中51配置）。両方ある配置（SVG＋互換用ラスター等）もありうるので、
+          どちらかに決めず両方を参照として残す
+        - a14:imgLayer/@r:embed（a:blip 拡張の画像レイヤー。identity では HD Photo
+          (.wdp) 10参照）。表示用メディアとは別種なので種類を分けて残す
+        rels に無い rId は "unresolved:rId" として残す（参照が無かったことにしない）。
+        """
+        blip = el.find(f"{p('blipFill')}/{a('blip')}")
+        if blip is None:
+            return []
+        out = []
+
+        def add(role, rid, external=False):
+            if rid is None:
+                return
+            rel = self.rels.get(rid)
+            out.append((role, f"unresolved:{rid}" if rel is None
+                        else ("external:" + rel[1]) if external else rel[1]))
+
+        add("a:blip", blip.get(r("embed")))
+        add("a:blip(r:link)", blip.get(r("link")), external=True)
+        for e in blip.iter(f"{{{ASVG}}}svgBlip"):
+            add("asvg:svgBlip", e.get(r("embed")))
+            add("asvg:svgBlip", e.get(r("link")), external=True)
+        for e in blip.iter(f"{{{A14}}}imgLayer"):
+            add("a14:imgLayer", e.get(r("embed")))
+        return out
+
     def _connector(self, el, s, sppr, box, fh, fv):
         cnv = el.find(f"{p('nvCxnSpPr')}/{p('cNvCxnSpPr')}")
         st, en = cnv.find(a("stCxn")), cnv.find(a("endCxn"))
@@ -215,9 +293,13 @@ class _Walker:
                 if e is not None and e.get("type") not in (None, "none"):
                     setattr(s, attr, True)
         if box:
+            # 反転を先に、回転（箱の中心まわり・時計回り）を後に適用する（OOXML の xfrm の定義どおり）
             x, y, w, h = box
-            s.begin_pt = (x + (w if fh else 0), y + (h if fv else 0))
-            s.end_pt = (x + (0 if fh else w), y + (0 if fv else h))
+            cx, cy = x + w / 2.0, y + h / 2.0
+            b = (x + (w if fh else 0), y + (h if fv else 0))
+            e = (x + (0 if fh else w), y + (0 if fv else h))
+            s.begin_pt = tuple(int(round(v)) for v in _rotate(b[0], b[1], cx, cy, s.rot))
+            s.end_pt = tuple(int(round(v)) for v in _rotate(e[0], e[1], cx, cy, s.rot))
 
 
 def _rels(z, part):
@@ -292,7 +374,7 @@ def load(path) -> list:
         rels = _rels(z, sp_path)
         layout = next((t for k, t in rels.values() if k == "slideLayout"), None)
         notes = next((t for k, t in rels.values() if k == "notesSlide"), None)
-        w = _Walker(_layout_boxes(z, layout))
+        w = _Walker(_layout_boxes(z, layout), rels)
         w.walk(root.find(f"{p('cSld')}/{p('spTree')}"), (0, 0, 1, 1), [])
         slides.append(Slide(i, sp_path, root.get("show") == "0", w.shapes, _notes(z, notes), size))
     return slides

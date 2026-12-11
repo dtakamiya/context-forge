@@ -1,4 +1,4 @@
-<!-- forge-md 1.1 | source: requirements.xlsx | type: xlsx | sha256: e96e7651f9cf64b5 -->
+<!-- forge-md 1.2 | source: requirements.xlsx | type: xlsx | sha256: e96e7651f9cf64b5 -->
 > 【変換器】このファイルは元資料の忠実な文字起こしである。要約・言い換え・補完はしていない。原文以外の可視文言は『> 【変換器】』行と『〔…〕』見出しだけ。出所は <!-- src: --> コメント。
 
 > 【変換器】セル色は solid 塗りのみ『背景RRGGBB』で付記。色の意味づけ（例: 黄色=確認中）は原文の注記に従い、変換器は解釈しない。

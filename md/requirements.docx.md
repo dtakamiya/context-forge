@@ -1,4 +1,4 @@
-<!-- forge-md 1.1 | source: requirements.docx | type: docx | sha256: 60249088b6f92510 -->
+<!-- forge-md 1.2 | source: requirements.docx | type: docx | sha256: 60249088b6f92510 -->
 > 【変換器】このファイルは元資料の忠実な文字起こしである。要約・言い換え・補完はしていない。原文以外の可視文言は『> 【変換器】』行と『〔…〕』見出しだけ。出所は <!-- src: --> コメント。
 
 <!-- src: requirements.docx | 段落1 -->

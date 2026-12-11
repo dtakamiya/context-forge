@@ -16,7 +16,7 @@ import hashlib
 import re
 from pathlib import Path
 
-CONVERTER_VERSION = "1.1"
+CONVERTER_VERSION = "1.2"
 
 
 def src(file: str, locator: str) -> str:

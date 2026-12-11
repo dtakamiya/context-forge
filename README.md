@@ -13,7 +13,9 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python tools/make_sample_xlsx_quirks.py  # 意地悪xlsx -> sample/loan-ledger.xlsx
 .venv/bin/python tools/make_sample_docx_numbering.py  # 採番・コメントの意地悪docx（手組みXML）-> sample/numbering.docx
 .venv/bin/python tools/forge_md.py             # sample/ -> md/<資料名>.md と md/_loss.json（喪失レポート）
-.venv/bin/python tools/forge_md.py --images    # さらに pptx をスライド画像化（soffice + pdftoppm が必要）
+.venv/bin/python tools/forge_md.py --no-images # スライド画像化をしない（既定は画像化する。soffice + pdftoppm が無ければ理由つきでスキップ）
+.venv/bin/python tools/forge_guide.py template # 読みガイド雛形（既存は上書きしない）
+.venv/bin/python tools/forge_guide.py verify md/flow-deck.pptx.guide.md  # 図形id引用の検証
 .venv/bin/python tools/verify_fidelity.py      # 忠実度の数値（欠落・カバレッジ・余分）
 .venv/bin/python tools/verify_fidelity.py --pdf  # さらに PDF 照合（soffice + pdftotext が必要。無ければ理由つきでスキップ）
 .venv/bin/python tests/test_forge.py
@@ -25,7 +27,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 | パス | 役割 |
 |---|---|
-| `tools/forge_md.py`, `tools/forge/` | 忠実MD化（docx_md / docx_numbering / xlsx_md / pptx_md / pptx_model / markup）と喪失レポート（loss） |
+| `tools/forge_md.py`, `tools/forge/` | 忠実MD化（docx_md / docx_numbering / xlsx_md / pptx_md / pptx_model / pptx_geom / pptx_media / markup）と喪失レポート（loss） |
+| `tools/forge_guide.py`, `docs/reading-guide.md` | 読みガイド雛形・図形id引用検証と、ガイド/画像転記の手順 |
 | `tools/verify_fidelity.py` | 元XMLを独立に走査する忠実度検証と PDF 照合（`--pdf`） |
 | `tools/make_sample*.py`, `sample/` | 架空サンプルと生成スクリプト（docx・pptx・xlsx の意地悪サンプルを含む） |
 | `md/` | 変換結果一式（`_fidelity.json` は検証結果、`_loss.json` は喪失レポート） |
@@ -39,7 +42,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 `ingest.py` の sample パスだけ移動に合わせて修正。`make_sample.py` と `sample/` は共用なので残置）。
 別工程でシステム要件を作るとき、`md/` を入力にしてこの構造化・確認キューの考え方を再利用できる。
 
-## 結果（2026-12-11、変換器 1.1、`verify_fidelity.py`）
+## 結果（2026-12-11、変換器 1.2、`verify_fidelity.py`）
 
 | 資料 | 断片 | 欠落 | カバレッジ | 順序逆転 | 変換器の行 | 余分文字 | 採番段落 |
 |---|---|---|---|---|---|---|---|
@@ -47,7 +50,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 | numbering.docx | 30 | 0 | 100% | 0 | 7 | 0 | 15 |
 | requirements.xlsx | 335 | 0 | 100% | 0 | 10 | 0 | — |
 | loan-ledger.xlsx | 28 | 0 | 100% | 0 | 6 | 0 | — |
-| flow-deck.pptx | 66 | 0 | 100% | （対象外） | 98 | 0 | — |
+| flow-deck.pptx | 67 | 0 | 100% | （対象外） | 121 | 0 | — |
 | flow.png | — | — | 検証対象外（転記） | — | — | — | — |
 
 100% は「断片が含まれる」ことだけを示す。読み順・意味・矢印の正しさは別（DESIGN.md の限界）。
@@ -116,7 +119,7 @@ LibreOffice（`soffice --headless --convert-to pdf`、専用の一時プロフ�
 | 形式 | 項目（数え方は JSON の method に記載） |
 |---|---|
 | docx | 画像参照（a:blip・v:imagedata）、media ファイル、グラフ、SmartArt、OLE、動画、未対応の採番書式（書式別）、結果の無いフィールド（種類別）、アンカー不明コメント |
-| pptx | 画像（p:pic）、media ファイル、未接続/片側接続のコネクタ（参考に両端接続数）、グラフ、SmartArt、OLE、動画・音声、マスタ/レイアウト上の非プレースホルダ文字図形 |
+| pptx | 画像（p:pic）、media ファイル、未接続/片側接続のコネクタ（参考に両端接続数）、未接続端点の候補あり/拮抗/なし、矢印図形の端点と未計算数、レーン未検出スライド、画像の転記済み/未転記（a:blip＋asvg:svgBlip）、SVG内<text>要素数、画像レイヤー参照、参照切れ、グラフ、SmartArt、OLE、動画・音声、マスタ/レイアウト上の非プレースホルダ文字図形 |
 | xlsx | 画像、media ファイル、グラフ、描画上の文字入り図形、値の無い solid 塗りセル、データ検証（うちリスト型）、条件付き書式、印刷タイトル |
 
 ## PPTサンプル（意地悪）と取得状況
@@ -125,7 +128,8 @@ LibreOffice（`soffice --headless --convert-to pdf`、専用の一時プロフ�
 |---|---|
 | スイムレーン4本の業務フロー | 取れた: レーンを幾何検出し、図形に「中心点がレーン『X』内」と付記 |
 | 接続コネクタ（始点/終点が図形に接続） | 取れた: `A → B`、双方向 `⇔`、向きが逆のコネクタ |
-| 未接続コネクタ・矢印オートシェイプ | 取れた: 「未接続」「コネクタではない」と明記。近接図形は「接続ではない」で参考記載 |
+| 未接続コネクタ・矢印オートシェイプ | 取れた: 「未接続」「コネクタではない」と明記。端点ごとに候補を距離つきで記載（拮抗も明記。接続ではない） |
+| 画像3件（同じ画像2配置・回転した下矢印） | 取れた: メディア2件に抽出、参照箇所・代替テキスト・転記置き場を記載。画像内文字は転記工程 |
 | 吹き出しが本文を隠す | 取れた: 本文は欠落せず出力し、覆う図形・重なり率・塗り有無を付記 |
 | 非表示図形 / 画面外 / 白文字 | 取れた: 本文を出力し、hidden・領域外・文字色を付記 |
 | 2段入れ子グループ | 取れた: 座標変換して展開、`グループ入れ子=id12>id13` |
@@ -133,7 +137,7 @@ LibreOffice（`soffice --headless --convert-to pdf`、専用の一時プロフ�
 | スピーカーノート・表（結合セルあり）・複数スライド | 取れた |
 
 **作れなかった/取れない意地悪**: 吹き出しの「指し先」(adj値)の解析、SmartArt、グラフ、埋め込みOLE、
-画像内の文字、アニメーション順、コネクタ経路（折れ線の途中点）、マスタ/レイアウト上の文言、
+画像内の文字（抽出と転記の接続までは実装。転記自体はエージェント工程）、アニメーション順、コネクタ経路（折れ線の途中点）、マスタ/レイアウト上の文言、
 取り消し線/色だけで表す意味（取り消し線は検出するが色の意味は解釈しない）。
 フロー矢印が「近くに置いただけ」か「意図した接続か」は、接続情報が無い限り判断しない。
 サンプル生成は python-pptx で作った合成ファイルで、実際のPowerPoint保存物とはXMLの癖が違う可能性がある。
@@ -147,14 +151,36 @@ LibreOffice（`soffice --headless --convert-to pdf`、専用の一時プロフ�
 - レーン所属は中心点判定のため、レーンを跨ぐ大きな図形や矢印は1レーンにだけ付く（矢印の所属レーンに意味は無い）
 - 位置から読み順を決めるのは近似。フローの順序は矢印の接続事実を正とする
 
+## pptx: 矢印候補・読みガイド・画像転記（第2段）
+
+実測と判断の詳細は [docs/stage2-pptx-2026-12-11.md](docs/stage2-pptx-2026-12-11.md)、
+手順は [docs/reading-guide.md](docs/reading-guide.md)。
+
+- 未接続端点の候補: 閾値0.35インチ以内を距離つきで「候補（接続ではない）」、1位との
+  距離差0.05インチ以内が2つ以上なら拮抗として並べる。内部（境界上を含む）は距離0と明記。背景的な
+  大矩形・全体を囲む枠・非表示・コネクタ・グループ外枠は除き、文字なし図形・画像・表は含める。
+  端点は反転→回転で計算（回転コネクタの接続済み端点17件が距離最大2.598→全件0で確認）。
+  実物 identity: 未接続コネクタ端点114件（候補あり100/拮抗19/なし14）。目視27件では
+  候補あり25件中20件が正しそう、5件が怪しい（区切り線・ラベル図形）。
+- スイムレーン条件は広げなかった。実物2件に枠図形のレーンは無く、列は見出し帯・
+  表の格子・パネルだった（文字なし幅70%以上の矩形は identity で3件だけ）。
+  区切りは読みガイドの目視の解釈に任せ、未検出スライド数は喪失レポートにだけ数える。
+- 読みガイド: `forge_guide.py template` が機械的部分とエージェント記入欄を分けた雛形を出し
+  （既存は上書きしない）、`verify` は `[スライドN 図形id=X]` 引用の実在と引用漏れだけを見る。
+- 画像: スライド上の p:pic の表示用参照（a:blip と Office SVG 拡張 asvg:svgBlip。両方あれば
+  両方）を `md/media/<資料名>/` にハッシュ名で抽出（同じバイト列は1件）。a14:imgLayer は
+  記録・計数のみ、SVG 内 <text> は件数だけ（本文は次段課題）。転記は `*.transcript.md` に
+  エージェントが書き、正本には有無とパスだけ出る。実物 identity は187配置（PNG 136配置/79種＋
+  SVG 51配置/26種）で一意メディア105件・抽出105件（当初の79件は svgBlip 漏れで訂正）。
+
 ## スライド画像化
-`soffice`（LibreOffice）と `pdftoppm` のある環境で `--images` を実行すると、`md/slide-images/` に
-スライド画像（PNG 5枚）と PDF を生成し、MD からは相対パス（`slide-images/flow-deck-N.png`）で参照する。
-- LibreOffice 環境で実行確認済み（5枚生成、忠実度100%維持）
-- Mac 単体（soffice なし）では画像は未生成。MD には「未生成（理由）」と明記される
-- 画像化の経路は LibreOffice 環境での実行で確認済み。Mac 単体ではコマンド有無の分岐と失敗時スキップのみテスト
+既定で `soffice`（LibreOffice）と `pdftoppm` により `md/slide-images/` にスライド画像と PDF を生成し、
+MD からは相対パス（`slide-images/flow-deck-N.png`）で参照する。`--no-images` で止められる。
+- LibreOffice 環境で実行確認済み（自作6枚生成、忠実度100%維持）
+- コマンドが無い環境では MD に「未生成（理由）」と明記して続行する
+- 生成枚数がスライド数と食い違う場合（非表示スライド等）は対応付けを中止する
 
 ## 次の一手
-1. スライド画像（`md/slide-images/`）とMDを見比べて読み順の質を評価する
-2. 実際のPowerPoint保存物（社外に出せる汚い資料）で pptx の座標・グループ・コネクタを検証する
+1. 読みガイドを実資料の全スライドで書いて、別工程（システム要件定義）の入力として使えるか評価する
+2. SmartArt/グラフ/OLEを含む実物の追加収集と、xlsx空セル塗り・データ検証・テーマ色
 3. 資料間の矛盾などの「気づき」を別ファイル `*.notes.md` として出す別工程の設計
