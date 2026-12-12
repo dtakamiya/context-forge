@@ -19,6 +19,17 @@
     "state_checks": 0,
     "state_missing": 0,
     "state_missing_samples": [],
+    "image_checks": 7,
+    "image_missing": 0,
+    "image_missing_samples": [],
+    "image_info": {
+      "placements": 3,
+      "entries": 2,
+      "targets": 2,
+      "unchecked_no_output": 0,
+      "media_files": 2,
+      "definition": "配置・参照の件数、抽出ファイルのハッシュ、転記の有無、代替テキスト。画像内の文字・配置サイズ・優先順位表のスコアは対象外"
+    },
     "pdf_format": null,
     "pdf": {
       "status": "not_requested"
@@ -44,6 +55,14 @@
     "state_checks": 0,
     "state_missing": 0,
     "state_missing_samples": [],
+    "image_checks": 1,
+    "image_missing": 0,
+    "image_missing_samples": [],
+    "image_info": {
+      "placements": 1,
+      "unchecked_no_output": 0,
+      "definition": "pypdf のコンテンツストリーム走査による配置数・画素数、抽出ファイルのハッシュ、転記の有無。未抽出の理由の妥当性と画像内の文字は対象外"
+    },
     "pdf_format": {
       "pages": 3,
       "pages_with_diff": 0,
@@ -81,6 +100,17 @@
     "state_checks": 0,
     "state_missing": 0,
     "state_missing_samples": [],
+    "image_checks": 0,
+    "image_missing": 0,
+    "image_missing_samples": [],
+    "image_info": {
+      "placements": 0,
+      "entries": 0,
+      "targets": 0,
+      "unchecked_no_output": 0,
+      "media_files": 0,
+      "definition": "配置・参照の件数、抽出ファイルのハッシュ、転記の有無、代替テキスト。画像内の文字・配置サイズ・優先順位表のスコアは対象外"
+    },
     "pdf_format": null,
     "pdf": {
       "status": "not_requested"
@@ -106,6 +136,17 @@
     "state_checks": 2,
     "state_missing": 0,
     "state_missing_samples": [],
+    "image_checks": 0,
+    "image_missing": 0,
+    "image_missing_samples": [],
+    "image_info": {
+      "placements": 0,
+      "entries": 0,
+      "targets": 0,
+      "unchecked_no_output": 0,
+      "media_files": 0,
+      "definition": "配置・参照の件数、抽出ファイルのハッシュ、転記の有無、代替テキスト。画像内の文字・配置サイズ・優先順位表のスコアは対象外"
+    },
     "pdf_format": null,
     "pdf": {
       "status": "not_requested"
@@ -131,6 +172,17 @@
     "state_checks": 0,
     "state_missing": 0,
     "state_missing_samples": [],
+    "image_checks": 0,
+    "image_missing": 0,
+    "image_missing_samples": [],
+    "image_info": {
+      "placements": 0,
+      "entries": 0,
+      "targets": 0,
+      "unchecked_no_output": 0,
+      "media_files": 0,
+      "definition": "配置・参照の件数、抽出ファイルのハッシュ、転記の有無、代替テキスト。画像内の文字・配置サイズ・優先順位表のスコアは対象外"
+    },
     "pdf_format": null,
     "pdf": {
       "status": "not_requested"
@@ -156,6 +208,17 @@
     "state_checks": 26,
     "state_missing": 0,
     "state_missing_samples": [],
+    "image_checks": 0,
+    "image_missing": 0,
+    "image_missing_samples": [],
+    "image_info": {
+      "placements": 0,
+      "entries": 0,
+      "targets": 0,
+      "unchecked_no_output": 0,
+      "media_files": 0,
+      "definition": "配置・参照の件数、抽出ファイルのハッシュ、転記の有無、代替テキスト。画像内の文字・配置サイズ・優先順位表のスコアは対象外"
+    },
     "pdf_format": null,
     "pdf": {
       "status": "not_requested"

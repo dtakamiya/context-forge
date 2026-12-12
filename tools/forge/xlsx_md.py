@@ -14,6 +14,10 @@
     エラーメッセージを原文のまま引用。式は展開も評価もしない
   - 条件付き書式: 対象・ルール・dxf の塗り/文字色等。評価しない（今どこに効いているかは言わない）
 印刷タイトル/印刷範囲はシート冒頭、他の定義名は冒頭に。値の正規化はしない。
+画像（2026-12-12 追加。範囲は office_media.py 冒頭）: 描画 pic・図形塗り・シート背景・
+ヘッダー/フッターやコメントの VML・セル内画像（richData、セル対応は未解析）を抽出して
+転記置き場を示し、末尾にメディア単位の画像一覧を置く。OLE 代替表示は記録のみ。
+画像内の文字は正本に抽出せず、転記も取り込まない（pptx / docx と同じ）。
 """
 from __future__ import annotations
 
@@ -21,6 +25,7 @@ import datetime as dt
 import re
 import warnings
 from collections import defaultdict
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from openpyxl import load_workbook
@@ -29,7 +34,7 @@ from openpyxl.utils.datetime import to_excel
 
 from lxml import etree
 
-from . import embedded, xlsx_xml
+from . import embedded, office_media, xlsx_xml
 from .markup import cell_text, front_matter, md_table, note, src, struct_heading
 from .xlsx_xml import q
 
@@ -38,6 +43,12 @@ DV_FIELDS = [("formula1", "式 formula1（list なら選択肢）"), ("formula2"
              ("errorTitle", "エラーメッセージの題名"), ("error", "エラーメッセージ")]
 DV_ATTRS = ["operator", "allowBlank", "showDropDown", "showInputMessage",
             "showErrorMessage", "errorStyle", "imeMode"]
+
+
+@dataclass
+class XlsxStats:
+    registry: object = None         # office_media.Registry（画像配置と転記対応）
+    embedded_books: list = field(default_factory=list)
 
 
 def _fmt(v) -> str:
@@ -273,7 +284,33 @@ def _anchor_text(anchor) -> str:
     return f"アンカー={a}:{b}" if b else (f"アンカー={a}" if a else anchor.tag.split("}")[1])
 
 
-def _drawing_lines(book, title: str, root, done: set) -> list[str]:
+def _register_images(registry, el, part, host_rels, locate, flags=(), adjust=None) -> list[str]:
+    registry.scanned_parts.add(part)
+    registered = []
+    for p, refs in office_media.find_placements(el, part, host_rels):
+        p.location = locate(p)
+        p.flags += list(flags)
+        if adjust:
+            adjust(p)
+        registered.append((p, registry.add(p, refs)))
+    return office_media.placement_notes(registered)
+
+
+def _vml_anchor(p) -> str:
+    """VML の x:Anchor（列,ずれ,行,ずれ,列,ずれ,行,ずれ。0始まり）をセル範囲に。"""
+    shape = next((a for a in p.element.iterancestors()
+                  if etree.QName(a).localname in ("shape", "rect", "oval", "roundrect")), None)
+    if shape is None:
+        return ""
+    a = next((e for e in shape.iter() if etree.QName(e).localname == "Anchor"), None)
+    nums = [x.strip() for x in (a.text or "").split(",")] if a is not None else []
+    if len(nums) == 8 and all(x.lstrip("-").isdigit() for x in nums):
+        c1, r1, c2, r2 = int(nums[0]), int(nums[2]), int(nums[4]), int(nums[6])
+        return f"アンカー={get_column_letter(c1 + 1)}{r1 + 1}:{get_column_letter(c2 + 1)}{r2 + 1}"
+    return ""
+
+
+def _drawing_lines(book, title: str, root, done: set, registry=None) -> list[str]:
     """描画上の図形文字・グラフ・SmartArt・画像と、シートの OLE（embedded.py）。
 
     文字なし図形・コネクタは数だけ（実物の ER図の線は接続情報 stCxn/endCxn を
@@ -282,6 +319,16 @@ def _drawing_lines(book, title: str, root, done: set) -> list[str]:
     part = book.sheet_parts.get(title, "")
     host = embedded.rels(book.zip, part) if part else {}
     out, counts, conns = [], {}, []
+    if registry is not None and part:
+        registry.scanned_parts.add(part)
+        sheet_rels = office_media.rels(book.zip, part)
+        for pic in root.iter(q("picture")) if root is not None else []:
+            rid = pic.get(f"{{{embedded.R}}}id")
+            p = office_media.Placement("background", part, f"シート「{title}」の背景",
+                                       facts=["シート背景（picture。タイル表示で配置サイズの概念が無い）"],
+                                       flags=["background"], element=pic)
+            refs = [("picture(r:id)", office_media.target_of(sheet_rels, rid))] if rid else []
+            out += office_media.placement_notes([(p, registry.add(p, refs))])
     for kind, dpart in host.values():
         if kind != "drawing" or dpart not in book.zip.namelist():
             continue
@@ -305,11 +352,7 @@ def _drawing_lines(book, title: str, root, done: set) -> list[str]:
                             out += embedded.render_item(book.zip, item, drels)
                     continue
                 if name == "pic":
-                    blip = el.find(f".//{{{embedded.A}}}blip")
-                    rid = blip.get(f"{{{embedded.R}}}embed") if blip is not None else None
-                    out.append(note(f"描画上の画像 {who}; {_anchor_text(anchor)}; "
-                                    f"パーツ={drels.get(rid, ('', '不明'))[1]}。画像内の文字は未抽出"))
-                    continue
+                    continue            # 画像はアンカーごとに office_media で出す
                 for tag in ("stCxn", "endCxn"):
                     c = el.find(f".//{{{embedded.A}}}{tag}")
                     if c is not None:
@@ -317,7 +360,46 @@ def _drawing_lines(book, title: str, root, done: set) -> list[str]:
                 texts = [embedded.para_text(p_) for p_ in el.iter(f"{{{embedded.A}}}p")]
                 for t in [t for t in texts if t.strip()]:
                     out += _quoted(f"描画図形の文字 {who}; {_anchor_text(anchor)}", t)
+            if registry is not None:
+                def adjust(p, anchor=anchor):
+                    if p.size_in is None:
+                        ext = anchor.find(f"{{{XDR}}}ext")
+                        if ext is not None:
+                            p.size_in = (int(ext.get("cx")) / office_media.EMU_IN,
+                                         int(ext.get("cy")) / office_media.EMU_IN)
+                        elif etree.QName(anchor).localname == "twoCellAnchor":
+                            p.facts.append("twoCellAnchor で図形の ext が無いため、"
+                                           "配置サイズは列幅・行高に依存し未計算")
+                out += _register_images(
+                    registry, anchor, dpart, office_media.rels(book.zip, dpart),
+                    lambda p, anchor=anchor: f"シート「{title}」描画 {_anchor_text(anchor)}",
+                    adjust=adjust)
     oles = list(root.iter(q("oleObject"))) if root is not None else []
+    if registry is not None and part:
+        ole_ids = {o.get("shapeId") for o in oles}
+        sheet_rels = office_media.rels(book.zip, part)
+        for tag, label, flags in (("legacyDrawingHF", "ヘッダー/フッター", ("header_footer",)),
+                                  ("legacyDrawing", "VML描画（コメント・コントロール等）", ("vml",))):
+            for el in root.iter(q(tag)) if root is not None else []:
+                vpart = sheet_rels.get(el.get(f"{{{embedded.R}}}id"), ("", "", False))[1]
+                if vpart not in book.zip.namelist():
+                    out.append(note(f"{label}の VML パーツが見つからない（{vpart or '参照先不明'}）"))
+                    continue
+                try:
+                    vroot = etree.fromstring(book.zip.read(vpart))
+                except etree.XMLSyntaxError:
+                    registry.scanned_parts.add(vpart)
+                    out.append(note(f"{vpart} をXMLとして読めないため、{label}の画像は未走査"))
+                    continue
+                def adjust_vml(p, ole_ids=ole_ids):
+                    m = re.search(r"(\d+)$", p.shape_id or "")
+                    if m and m.group(1) in ole_ids:
+                        p.kind = "ole_preview"
+                out += _register_images(
+                    registry, vroot, vpart, office_media.rels(book.zip, vpart),
+                    lambda p, label=label: (f"シート「{title}」{label}"
+                                            + (f" {_vml_anchor(p)}" if _vml_anchor(p) else "")),
+                    flags=flags, adjust=adjust_vml)
     for ole in oles:
         rid = ole.get(f"{{{embedded.R}}}id")
         out += embedded.ole_lines(book.zip, ole.get("progId", ""),
@@ -332,7 +414,7 @@ def _drawing_lines(book, title: str, root, done: set) -> list[str]:
     return head + out
 
 
-def _sheet(ws, wsf, fname: str, book, display: dict, done: set = None) -> list[str]:
+def _sheet(ws, wsf, fname: str, book, display: dict, done: set = None, registry=None) -> list[str]:
     root = book.sheets.get(ws.title)
     fills = {c: display.get(t, t) for c, el in book.cells(root).items()
              if (t := book.solid_fill_token(el))} if root is not None else {}
@@ -398,15 +480,68 @@ def _sheet(ws, wsf, fname: str, book, display: dict, done: set = None) -> list[s
     else:
         for section in (_empty_fill_lines(book, root, merge_of, interior, commented, display),
                         _validation_lines(root), _conditional_lines(book, root),
-                        _drawing_lines(book, ws.title, root, done if done is not None else set())):
+                        _drawing_lines(book, ws.title, root, done if done is not None else set(), registry)):
             if section:
                 out += ["", src(fname, f"シート「{ws.title}」{section[0][5:-1]}")] + section
     out.append("")
     return out
 
 
-def convert(path: Path, rel: str = None) -> str:
-    embedded.begin_top()
+def _other_images(book, registry) -> list[str]:
+    """セル内画像（richData）と、シートから辿れなかったグラフ・描画パーツ内の画像。
+
+    セル内画像は xl/richData/richValueRel.xml の参照までで、どのセルか
+    （metadata の vm 対応）は未解析。範囲外パーツ（テーマ・スタイル等）は計数のみ。
+    """
+    lines = []
+    part = "xl/richData/richValueRel.xml"
+    if part in book.zip.namelist():
+        registry.scanned_parts.add(part)
+        host = office_media.rels(book.zip, part)
+        try:
+            root = etree.fromstring(book.zip.read(part))
+        except etree.XMLSyntaxError:
+            root = None
+            lines.append(note(f"{part} をXMLとして読めないため、セル内画像は未走査"))
+        for el in root.iter() if root is not None else []:
+            rid = el.get(f"{{{embedded.R}}}id") if isinstance(el.tag, str) else None
+            if not rid:
+                continue
+            p = office_media.Placement(
+                "cell_image", part, "セル内画像（richData。どのセルかは未解析）",
+                facts=["セルとの対応（metadata の vm）は未解析で、配置サイズも不明"],
+                flags=["cell_image"], element=el)
+            lines += office_media.placement_notes(
+                [(p, registry.add(p, [("richData", office_media.target_of(host, rid))]))])
+    for part in sorted(book.zip.namelist()):
+        if part in registry.scanned_parts or not part.startswith("xl/"):
+            continue
+        if not part.endswith((".xml", ".vml")) or "/_rels/" in part:
+            continue
+        try:
+            root = etree.fromstring(book.zip.read(part))
+        except etree.XMLSyntaxError:
+            lines.append(note(f"{part} をXMLとして読めないため、画像参照は未走査"))
+            continue
+        if re.match(r"xl/(charts/[^/]+|diagrams/[^/]+|drawings/[^/]+)\.(xml|vml)$", part):
+            lines += _register_images(registry, root, part, office_media.rels(book.zip, part),
+                                      lambda p, part=part: f"{part} 内",
+                                      flags=("chart_or_diagram",))
+        else:
+            n = office_media.count_references(root)
+            if n:
+                registry.out_of_scope.append((part, n))
+    if not lines:
+        return []
+    return [struct_heading("セル内画像・グラフ・描画パーツ内の画像"),
+            note("シートの配置から位置を特定できない画像参照（位置はパーツ名まで。"
+                 "セル内画像のセル対応、グラフの図形塗り・ユーザー図形、孤児の描画等）")] + lines + [""]
+
+
+def convert_with_stats(path: Path, rel: str = None, media_dir: Path = None, rel_prefix: str = None):
+    if rel_prefix is None:
+        rel_prefix = f"{media_dir.parent.name}/{media_dir.name}/" if media_dir is not None else ""
+    embedded.begin_top(media_dir, rel_prefix)
     with warnings.catch_warnings():
         # openpyxl の「Shapes and drawings will be lost」等は openpyxl 内部の話で、
         # 描画文字・x14 検証は xlsx_xml.py が XML 直読みで出す。生で漏らすと
@@ -416,6 +551,8 @@ def convert(path: Path, rel: str = None) -> str:
         wb = load_workbook(path, data_only=True)
         wbf = load_workbook(path, data_only=False)
     book = xlsx_xml.BookXml(path)
+    registry = office_media.Registry(book.zip, media_dir, rel_prefix)
+    stats = XlsxStats(registry=registry)
     out = front_matter(path, "xlsx", rel)
     out.append(note("セル色は solid 塗りのみ『背景RRGGBB』で付記。色の意味づけ（例: 黄色=確認中）は"
                     "原文の注記に従い、変換器は解釈しない。テーマ色は theme XML の基準色＋HLS輝度の"
@@ -441,6 +578,15 @@ def convert(path: Path, rel: str = None) -> str:
     out.append("")
     done = set()
     for ws in wb.worksheets:
-        out += _sheet(ws, wbf[ws.title], path.name, book, display, done)
+        out += _sheet(ws, wbf[ws.title], path.name, book, display, done, registry)
     out += embedded.orphan_lines(book.zip, "xl/", done, path.name)
-    return "\n".join(out).rstrip() + "\n"
+    out += _other_images(book, registry)
+    stats.embedded_books = embedded.image_books() if embedded.depth() == 0 else []
+    out += office_media.media_section(
+        registry, path.name, "xl/media/",
+        office_media.fallback_media(book.zip, sorted(registry.scanned_parts)))
+    return "\n".join(out).rstrip() + "\n", stats
+
+
+def convert(path: Path, rel: str = None, media_dir: Path = None) -> str:
+    return convert_with_stats(path, rel, media_dir)[0]

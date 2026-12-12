@@ -1,0 +1,314 @@
+{
+  "method": {
+    "meaning": "スコアは転記の順序の材料で、重要さや文字の有無の判定ではない。各成分の点と元の数値を併記する。OCR は使わず、画像内の文字は読んでいない",
+    "components": {
+      "placement_size": "30点。最大配置の面積（平方インチ）の対数（0.1で0、50で30）。不明は中立値10、背景だけは6",
+      "pixels": "10点。画素数の対数（5千で0、200万で10）。不明は中立値5",
+      "text_likeness": "30点。標本（長辺256px）の縁の密度12＋最も多い色の割合9＋色数の少なさ9。ほぼ一色は0、SVG の空でない <text> ありは30、測れなければ中立値12",
+      "context": "20点。単独png・テキスト層の無い頁の画像は20。それ以外は通常の配置8（ヘッダー/フッター・背景・非表示だけなら0）＋代替テキスト/題名6",
+      "coverage": "10点。配置箇所数の対数（1箇所3、約12箇所で10）。繰り返しはロゴ・装飾の手がかりでもあるため hints を併せて見る"
+    },
+    "limits": "配置サイズはグループ縮尺までの近似（回転・切り抜き・列幅依存のものがある）。文字らしさは標本化した画素の分布で、細い文字・淡い図・写真の中の文字を取りこぼす。EMF/WMF 等は復号できないため中立値。同じ絵の代替表現（SVG＋ラスター等）は別行になる"
+  },
+  "summary": {
+    "documents": 7,
+    "untranscribed": 3,
+    "transcribed": 1,
+    "unchecked": 0,
+    "unavailable": 0,
+    "undecodable": 0
+  },
+  "images": [
+    {
+      "document": "flow-deck.pptx",
+      "document_kind": "pptx",
+      "embedded_part": null,
+      "sha16": "e6740b554e1bc039",
+      "parts": [
+        "ppt/media/image1.png"
+      ],
+      "ext": ".png",
+      "size_bytes": 2413,
+      "pixels": [
+        320,
+        200
+      ],
+      "image_format": "PNG",
+      "undecodable": "",
+      "svg_text_nonempty": null,
+      "placements": [
+        {
+          "location": "スライド6 id=3",
+          "kind": "picture",
+          "size_in": [
+            4.0,
+            2.5
+          ],
+          "area_ratio": 0.1,
+          "alt": "貸出申請画面のイメージ",
+          "flags": [],
+          "facts": []
+        },
+        {
+          "location": "スライド6 id=4",
+          "kind": "picture",
+          "size_in": [
+            4.0,
+            2.5
+          ],
+          "area_ratio": 0.1,
+          "alt": "image.png",
+          "flags": [],
+          "facts": []
+        }
+      ],
+      "status": "untranscribed",
+      "path": "media/flow-deck.pptx/e6740b554e1bc039.png",
+      "transcript_path": "media/flow-deck.pptx/e6740b554e1bc039.transcript.md",
+      "alt_texts": [
+        "貸出申請画面のイメージ",
+        "image.png"
+      ],
+      "metrics": {
+        "measured": true,
+        "sample_px": [
+          256,
+          160
+        ],
+        "frames": 1,
+        "edge_ratio": 0.0279,
+        "flat_ratio": 0.9355,
+        "sampled_colors": 122,
+        "bytes_per_pixel": 0.038
+      },
+      "score": {
+        "total": 74.7,
+        "components": {
+          "placement_size": 22.2,
+          "pixels": 4.3,
+          "text_likeness": 29.2,
+          "context": 14.0,
+          "coverage": 5.0
+        },
+        "basis": {
+          "placement_size": "最大配置 10.00平方インチ",
+          "pixels": "320x200画素",
+          "text_likeness": "縁の密度0.0279（11.2/12）・最多色の割合0.9355（9.0/9）・標本の色数122（9.0/9）",
+          "context": "通常の配置＋代替テキスト/題名あり",
+          "coverage": "2箇所"
+        }
+      },
+      "hints": [
+        "大きな配置（図・スクリーンショットの可能性）",
+        "文字・図らしい画素の分布",
+        "代替テキストあり"
+      ],
+      "rank": 1
+    },
+    {
+      "document": "flow-deck.pptx",
+      "document_kind": "pptx",
+      "embedded_part": null,
+      "sha16": "c14515ccdeb121da",
+      "parts": [
+        "ppt/media/image2.png"
+      ],
+      "ext": ".png",
+      "size_bytes": 1550,
+      "pixels": [
+        320,
+        200
+      ],
+      "image_format": "PNG",
+      "undecodable": "",
+      "svg_text_nonempty": null,
+      "placements": [
+        {
+          "location": "スライド6 id=5",
+          "kind": "picture",
+          "size_in": [
+            3.5,
+            2.2
+          ],
+          "area_ratio": 0.077,
+          "alt": "image.png",
+          "flags": [],
+          "facts": []
+        }
+      ],
+      "status": "untranscribed",
+      "path": "media/flow-deck.pptx/c14515ccdeb121da.png",
+      "transcript_path": "media/flow-deck.pptx/c14515ccdeb121da.transcript.md",
+      "alt_texts": [
+        "image.png"
+      ],
+      "metrics": {
+        "measured": true,
+        "sample_px": [
+          256,
+          160
+        ],
+        "frames": 1,
+        "edge_ratio": 0.0226,
+        "flat_ratio": 0.94,
+        "sampled_colors": 57,
+        "bytes_per_pixel": 0.024
+      },
+      "score": {
+        "total": 69.3,
+        "components": {
+          "placement_size": 21.0,
+          "pixels": 4.3,
+          "text_likeness": 27.0,
+          "context": 14.0,
+          "coverage": 3.0
+        },
+        "basis": {
+          "placement_size": "最大配置 7.70平方インチ",
+          "pixels": "320x200画素",
+          "text_likeness": "縁の密度0.0226（9.0/12）・最多色の割合0.94（9.0/9）・標本の色数57（9.0/9）",
+          "context": "通常の配置＋代替テキスト/題名あり",
+          "coverage": "1箇所"
+        }
+      },
+      "hints": [
+        "文字・図らしい画素の分布",
+        "代替テキストあり"
+      ],
+      "rank": 2
+    },
+    {
+      "document": "loan-guide.pdf",
+      "document_kind": "pdf",
+      "embedded_part": null,
+      "sha16": "e826a5788a4f60e6",
+      "parts": [],
+      "ext": ".png",
+      "size_bytes": 278,
+      "pixels": [
+        120,
+        60
+      ],
+      "image_format": "PNG",
+      "undecodable": "",
+      "svg_text_nonempty": null,
+      "placements": [
+        {
+          "location": "ページ1",
+          "kind": "picture",
+          "size_in": [
+            3.333,
+            1.667
+          ],
+          "area_ratio": 0.0575,
+          "alt": "",
+          "flags": [],
+          "facts": []
+        }
+      ],
+      "status": "untranscribed",
+      "path": "media/loan-guide.pdf/e826a5788a4f60e6.png",
+      "transcript_path": "media/loan-guide.pdf/e826a5788a4f60e6.transcript.md",
+      "alt_texts": [],
+      "metrics": {
+        "measured": true,
+        "sample_px": [
+          120,
+          60
+        ],
+        "frames": 1,
+        "edge_ratio": 0.0051,
+        "flat_ratio": 0.5861,
+        "sampled_colors": 3,
+        "bytes_per_pixel": 0.039
+      },
+      "score": {
+        "total": 50.8,
+        "components": {
+          "placement_size": 19.4,
+          "pixels": 0.6,
+          "text_likeness": 19.8,
+          "context": 8.0,
+          "coverage": 3.0
+        },
+        "basis": {
+          "placement_size": "最大配置 5.56平方インチ",
+          "pixels": "120x60画素",
+          "text_likeness": "縁の密度0.0051（2.0/12）・最多色の割合0.5861（8.7/9）・標本の色数3（9.0/9）",
+          "context": "通常の配置",
+          "coverage": "1箇所"
+        }
+      },
+      "hints": [],
+      "rank": 3
+    },
+    {
+      "document": "flow.png",
+      "document_kind": "png",
+      "embedded_part": null,
+      "sha16": "889bea2767192320",
+      "parts": [],
+      "ext": ".png",
+      "size_bytes": 208423,
+      "pixels": [
+        2000,
+        1880
+      ],
+      "image_format": "PNG",
+      "undecodable": "",
+      "svg_text_nonempty": null,
+      "placements": [
+        {
+          "location": "単独の画像ファイル",
+          "kind": "picture",
+          "size_in": null,
+          "area_ratio": null,
+          "alt": "",
+          "flags": [
+            "standalone"
+          ],
+          "facts": []
+        }
+      ],
+      "status": "transcribed",
+      "path": null,
+      "transcript_path": "flow.png.transcript.md",
+      "source": "flow.png",
+      "alt_texts": [],
+      "metrics": {
+        "measured": true,
+        "sample_px": [
+          256,
+          241
+        ],
+        "frames": 1,
+        "edge_ratio": 0.0488,
+        "flat_ratio": 0.8149,
+        "sampled_colors": 470,
+        "bytes_per_pixel": 0.055
+      },
+      "score": {
+        "total": 71.4,
+        "components": {
+          "placement_size": 10.0,
+          "pixels": 10.0,
+          "text_likeness": 28.4,
+          "context": 20.0,
+          "coverage": 3.0
+        },
+        "basis": {
+          "placement_size": "配置サイズ不明のため中立値",
+          "pixels": "2000x1880画素",
+          "text_likeness": "縁の密度0.0488（12.0/12）・最多色の割合0.8149（9.0/9）・標本の色数470（7.4/9）",
+          "context": "資料・頁全体が画像（転記しないと本文が無い）",
+          "coverage": "1箇所"
+        }
+      },
+      "hints": [
+        "資料・頁全体が画像",
+        "文字・図らしい画素の分布"
+      ]
+    }
+  ],
+  "unavailable": []
+}

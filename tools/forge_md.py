@@ -27,7 +27,12 @@
   喪失レポートを書いた上で no_text_layer の失敗に数える（空 MD で成功にしない）。
 - 単独の .png は転記ファイル（<out>/<相対パス>.transcript.md、無ければ資料の隣の
   <資料名>.transcript.md）を取り込む。無ければ未変換と明記する。
+- docx / xlsx / pptx / pdf の埋め込み画像は media/<資料名>/ へ抽出して転記置き場を示す
+  （埋め込みブック内は media/<資料名>/embedded-<ハッシュ>/。--no-images はスライド
+  画像化だけを止め、埋め込み画像の抽出は止めない）。
 - 喪失レポート: <out>/_loss.json（鍵は相対パス）と標準出力の要約（MD本文には入れない）。
+  画像転記の優先順位表: <out>/_image-priority.md と .json（機械的に取れる材料だけで、
+  スコアは重要さの判定ではない。forge/image_priority.py）。
 
 終了コード: 0=対象は全件変換 / 1=変換失敗あり（他は変換済み） / 2=使い方・入力の誤り。
 """
@@ -42,7 +47,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import docx_revisions  # noqa: E402
 import forge_tree  # noqa: E402
-from forge import docx_md, loss, pdf_md, pptx_md, xlsx_md  # noqa: E402
+from forge import docx_md, image_priority, loss, pdf_md, pptx_md, xlsx_md  # noqa: E402
 from forge.markup import front_matter, note, src  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -70,7 +75,7 @@ def main(argv=None, prog=None) -> int:
     ap.add_argument("--out", type=Path, default=ROOT / "md", help="出力フォルダ（フォルダ構造を保って書く）")
     ap.add_argument("--no-recursive", action="store_true", help="直下のみ（既定はサブフォルダまで再帰）")
     ap.add_argument("--images", action="store_true", help="互換用（既定で画像化する）")
-    ap.add_argument("--no-images", action="store_true", help="スライド画像化（LibreOffice 描画）をしない。pptx/pdf 内の埋め込み画像の抽出・復号は止めない")
+    ap.add_argument("--no-images", action="store_true", help="スライド画像化（LibreOffice 描画）をしない。docx/xlsx/pptx/pdf 内の埋め込み画像の抽出・復号は止めない")
     ap.add_argument("--fail-fast", action="store_true", help="最初の変換失敗で止める（既定は残りを続行）")
     ap.add_argument("--transcript", type=Path, default=None,
                     help="単独画像の転記ファイルを明示する（転記の無い png が1件のときだけ）")
@@ -101,6 +106,7 @@ def main(argv=None, prog=None) -> int:
             return 2
 
     converted, failed, warnings, losses = [], [], [], {}
+    prio_images, prio_unavailable, prio_documents = [], [], 0
     targets = [e for e in entries if e.kind == "supported"]
     # 同一バイト列の重複（旧版フォルダの複製等）は黙って両方変換せず注意として残す。
     # どちらが正かは決めない（変換自体は両方行う）
@@ -129,9 +135,11 @@ def main(argv=None, prog=None) -> int:
         try:
             stats = None
             if e.ext == ".docx":
-                text, stats = docx_md.convert_with_stats(e.path, e.rel)
+                text, stats = docx_md.convert_with_stats(
+                    e.path, e.rel, dest.parent / "media" / e.path.name)
             elif e.ext == ".xlsx":
-                text = xlsx_md.convert(e.path, e.rel)
+                text, stats = xlsx_md.convert_with_stats(
+                    e.path, e.rel, dest.parent / "media" / e.path.name)
             elif e.ext == ".pptx":
                 text, stats = pptx_md.convert_with_stats(
                     e.path, None if args.no_images else dest.parent / pptx_md.IMG_REL_DIR,
@@ -145,6 +153,11 @@ def main(argv=None, prog=None) -> int:
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(text, encoding="utf-8")
             items = loss.report(e.path, stats)
+            # テキスト層の無い pdf も画像は優先順位表に入れる（転記が唯一の手になるため）
+            got, un = image_priority.collect(e.rel, e.ext, stats, dest.parent, args.out, e.path)
+            prio_images += got
+            prio_unavailable += un
+            prio_documents += 1
         except docx_revisions.TrackedChangesError as ex:
             # 変更履歴は「壊れた」ではなく人間の判断待ち。件数の内訳を構造化して残す。
             # 古い出力MDは消さない（保守側の方針）が、今回の結果ではないと明記する
@@ -216,6 +229,10 @@ def main(argv=None, prog=None) -> int:
     (args.out / "_loss.json").write_text(json.dumps(losses, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"変換 {len(converted)}件 / 対象外 {len(skipped)}件 / 失敗 {len(failed)}件 / 警告 {len(warnings)}件"
           f"（記録: {args.out / '_convert-report.json'}）")
+    prio = image_priority.write(args.out, prio_images, prio_unavailable, prio_documents)
+    print(f"画像転記の優先順位表（未転記 {prio['untranscribed']}件 / 転記済み {prio['transcribed']}件 / "
+          f"転記できない・対象外 {prio['unavailable']}件。スコアは重要さの判定ではない）"
+          f"-> {args.out / '_image-priority.md'}")
     print(f"喪失レポート（数えた範囲。0 は『数えた範囲では無い』の意味）-> {args.out / '_loss.json'}")
     for name, items in losses.items():
         print("  " + loss.summary_line(name, items))

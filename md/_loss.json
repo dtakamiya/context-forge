@@ -11,6 +11,11 @@
       "count": 2,
       "method": "ppt/media/ 配下のファイル数"
     },
+    "image_references_out_of_scope": {
+      "count": 0,
+      "method": "転記対象（スライド上の p:pic）以外の画像参照の粗い数: スライドの図形/線の塗り・背景等（p:pic の外の a:blip）＋マスタ/レイアウト・ノート・テーマ・グラフ/SmartArt パーツ内のa:blip / v:imagedata。メディア自体はMD画像一覧の末尾に列挙するが抽出していない",
+      "parts": []
+    },
     "connectors_unconnected": {
       "count": 2,
       "method": "p:cxnSp のうち stCxn も endCxn も無いもの（接続先が不明）"
@@ -125,7 +130,8 @@
       "extracted": 2,
       "transcribed": 0,
       "untranscribed": 2,
-      "unchecked": 0
+      "unchecked": 0,
+      "undecodable": 0
     },
     "svg_text_elements": {
       "count": 0,
@@ -146,6 +152,17 @@
       "missing_part_references": 0,
       "unresolved_rel_references": 0,
       "unreferenced_pictures": 0
+    },
+    "images_not_decodable": {
+      "count": 0,
+      "method": "抽出はしたがそのままでは画素へ復号できない表示用画像（一意バイト列）の数（EMF/WMF・HD Photo・壊れた画像等。Pillow のヘッダー判定）"
+    }
+  },
+  "flow.png": {
+    "image_transcripts": {
+      "count": 0,
+      "method": "単独 png の未転記（転記ファイルが無ければ資料全体が文字起こしされていない）。転記済みでも視覚読み取りで、機械検証の対象外",
+      "transcribed": true
     }
   },
   "loan-guide.pdf": {
@@ -231,7 +248,63 @@
   "loan-ledger.xlsx": {
     "images": {
       "count": 0,
-      "method": "描画パーツ上の xdr:pic の数（画像は出力されない）"
+      "method": "画像配置の数（描画 pic・図形/線の塗り・シート背景・ヘッダー/フッターやコメントのVML・セル内画像・グラフ/描画パーツ。mc:Fallback のコピーは除く。変換統計が無い単独呼び出しでは描画パーツ上の xdr:pic 数だけ）。抽出と転記対応は image_transcripts、画像内の文字自体は正本に無い"
+    },
+    "image_transcripts": {
+      "count": 0,
+      "method": "転記ファイル（<抽出先>/<sha256先頭16>.transcript.md）が無い転記対象画像（一意バイト列）の数。対象は描画 pic・図形/線の塗り・シート背景・VML画像・セル内画像（richData、セル対応は未解析）・グラフ/描画パーツ内の参照。placements は配置数（種類別内訳あり）、unique_media は転記対象の一意バイト列、unchecked は出力先未指定で未確認。a14:imgLayer・OLE代替表示・外部リンク・参照切れは母数に入れず別項目/内訳に数える。転記の順序の材料は _image-priority.md / .json",
+      "placements": 0,
+      "placements_by_kind": {},
+      "media_references": 0,
+      "display_references": 0,
+      "svg_references": 0,
+      "unique_media": 0,
+      "unique_svg_media": 0,
+      "external_links": 0,
+      "img_layer_references": 0,
+      "ole_preview_placements": 0,
+      "missing_part_references": 0,
+      "unresolved_rel_references": 0,
+      "unreferenced_pictures": 0,
+      "extracted": 0,
+      "transcribed": 0,
+      "untranscribed": 0,
+      "unchecked": 0,
+      "undecodable": 0,
+      "with_alt_text": 0,
+      "out_of_scope_references": 0
+    },
+    "svg_text_elements": {
+      "count": 0,
+      "method": "転記対象 SVG（一意バイト列）内の空でない <text> 要素の総数。本文は正本に抽出していない（pptx と同じ理由）。<text> の無い SVG も文字が無い証明ではない",
+      "svg_media": 0,
+      "parse_failures": 0
+    },
+    "image_layer_references": {
+      "count": 0,
+      "method": "a:blip 拡張 a14:imgLayer の参照数（記録のみで、抽出・転記の対象にしていない）"
+    },
+    "image_references_unresolved": {
+      "count": 0,
+      "method": "絵を特定できない画像参照/配置の数: 参照先パーツが無い参照＋rels に無い rId の参照＋表示用参照そのものが無い配置（配置ごとに1つ）",
+      "missing_part_references": 0,
+      "unresolved_rel_references": 0,
+      "unreferenced_pictures": 0,
+      "external_links": 0
+    },
+    "images_not_decodable": {
+      "count": 0,
+      "method": "抽出はしたがそのままでは画素へ復号できない転記対象画像（一意バイト列）の数（EMF/WMF・HD Photo・壊れた画像等。Pillow のヘッダー判定。転記には Office 等での描画が別に要る。理由はMDの画像一覧）",
+      "reasons": {}
+    },
+    "ole_preview_images": {
+      "count": 0,
+      "method": "OLE の代替表示プレビュー配置の数（存在・パーツ・大きさはMDに記録するが、抽出・転記の対象にしていない。任意 OLE の見た目はここにしか無いことがある）"
+    },
+    "image_references_out_of_scope": {
+      "count": 0,
+      "method": "テーマ・スタイル・glossary 等の書式定義や文書部品の中の画像参照（a:blip / v:imagedata の粗い数。配置として抽出していない）",
+      "parts": []
     },
     "media_files": {
       "count": 0,
@@ -347,7 +420,63 @@
     },
     "images": {
       "count": 0,
-      "method": "本文・ヘッダ/フッタ・脚注・コメント内の a:blip と v:imagedata の数（画像内の文字は出力されない。代替テキストも現状は出していない）"
+      "method": "画像配置の数（本文・表・テキストボックス・ヘッダー/フッター・脚注・コメント・背景・グラフ/SmartArt/描画パーツ。mc:Fallback のコピーは除く）。抽出と転記対応は image_transcripts、画像内の文字自体は正本に無い"
+    },
+    "image_transcripts": {
+      "count": 0,
+      "method": "転記ファイル（<抽出先>/<sha256先頭16>.transcript.md）が無い転記対象画像（一意バイト列）の数。対象は pic・図形/線の塗り・VML画像・文書背景・グラフ/SmartArt/描画パーツ内の参照。placements は配置数（種類別内訳あり）、unique_media は転記対象の一意バイト列、unchecked は出力先未指定で未確認。a14:imgLayer・OLE代替表示・外部リンク・参照切れは母数に入れず別項目/内訳に数える。転記の順序の材料は _image-priority.md / .json",
+      "placements": 0,
+      "placements_by_kind": {},
+      "media_references": 0,
+      "display_references": 0,
+      "svg_references": 0,
+      "unique_media": 0,
+      "unique_svg_media": 0,
+      "external_links": 0,
+      "img_layer_references": 0,
+      "ole_preview_placements": 0,
+      "missing_part_references": 0,
+      "unresolved_rel_references": 0,
+      "unreferenced_pictures": 0,
+      "extracted": 0,
+      "transcribed": 0,
+      "untranscribed": 0,
+      "unchecked": 0,
+      "undecodable": 0,
+      "with_alt_text": 0,
+      "out_of_scope_references": 0
+    },
+    "svg_text_elements": {
+      "count": 0,
+      "method": "転記対象 SVG（一意バイト列）内の空でない <text> 要素の総数。本文は正本に抽出していない（pptx と同じ理由）。<text> の無い SVG も文字が無い証明ではない",
+      "svg_media": 0,
+      "parse_failures": 0
+    },
+    "image_layer_references": {
+      "count": 0,
+      "method": "a:blip 拡張 a14:imgLayer の参照数（記録のみで、抽出・転記の対象にしていない）"
+    },
+    "image_references_unresolved": {
+      "count": 0,
+      "method": "絵を特定できない画像参照/配置の数: 参照先パーツが無い参照＋rels に無い rId の参照＋表示用参照そのものが無い配置（配置ごとに1つ）",
+      "missing_part_references": 0,
+      "unresolved_rel_references": 0,
+      "unreferenced_pictures": 0,
+      "external_links": 0
+    },
+    "images_not_decodable": {
+      "count": 0,
+      "method": "抽出はしたがそのままでは画素へ復号できない転記対象画像（一意バイト列）の数（EMF/WMF・HD Photo・壊れた画像等。Pillow のヘッダー判定。転記には Office 等での描画が別に要る。理由はMDの画像一覧）",
+      "reasons": {}
+    },
+    "ole_preview_images": {
+      "count": 0,
+      "method": "OLE の代替表示プレビュー配置の数（存在・パーツ・大きさはMDに記録するが、抽出・転記の対象にしていない。任意 OLE の見た目はここにしか無いことがある）"
+    },
+    "image_references_out_of_scope": {
+      "count": 0,
+      "method": "テーマ・スタイル・glossary 等の書式定義や文書部品の中の画像参照（a:blip / v:imagedata の粗い数。配置として抽出していない）",
+      "parts": []
     },
     "media_files": {
       "count": 0,
@@ -442,7 +571,63 @@
     },
     "images": {
       "count": 0,
-      "method": "本文・ヘッダ/フッタ・脚注・コメント内の a:blip と v:imagedata の数（画像内の文字は出力されない。代替テキストも現状は出していない）"
+      "method": "画像配置の数（本文・表・テキストボックス・ヘッダー/フッター・脚注・コメント・背景・グラフ/SmartArt/描画パーツ。mc:Fallback のコピーは除く）。抽出と転記対応は image_transcripts、画像内の文字自体は正本に無い"
+    },
+    "image_transcripts": {
+      "count": 0,
+      "method": "転記ファイル（<抽出先>/<sha256先頭16>.transcript.md）が無い転記対象画像（一意バイト列）の数。対象は pic・図形/線の塗り・VML画像・文書背景・グラフ/SmartArt/描画パーツ内の参照。placements は配置数（種類別内訳あり）、unique_media は転記対象の一意バイト列、unchecked は出力先未指定で未確認。a14:imgLayer・OLE代替表示・外部リンク・参照切れは母数に入れず別項目/内訳に数える。転記の順序の材料は _image-priority.md / .json",
+      "placements": 0,
+      "placements_by_kind": {},
+      "media_references": 0,
+      "display_references": 0,
+      "svg_references": 0,
+      "unique_media": 0,
+      "unique_svg_media": 0,
+      "external_links": 0,
+      "img_layer_references": 0,
+      "ole_preview_placements": 0,
+      "missing_part_references": 0,
+      "unresolved_rel_references": 0,
+      "unreferenced_pictures": 0,
+      "extracted": 0,
+      "transcribed": 0,
+      "untranscribed": 0,
+      "unchecked": 0,
+      "undecodable": 0,
+      "with_alt_text": 0,
+      "out_of_scope_references": 0
+    },
+    "svg_text_elements": {
+      "count": 0,
+      "method": "転記対象 SVG（一意バイト列）内の空でない <text> 要素の総数。本文は正本に抽出していない（pptx と同じ理由）。<text> の無い SVG も文字が無い証明ではない",
+      "svg_media": 0,
+      "parse_failures": 0
+    },
+    "image_layer_references": {
+      "count": 0,
+      "method": "a:blip 拡張 a14:imgLayer の参照数（記録のみで、抽出・転記の対象にしていない）"
+    },
+    "image_references_unresolved": {
+      "count": 0,
+      "method": "絵を特定できない画像参照/配置の数: 参照先パーツが無い参照＋rels に無い rId の参照＋表示用参照そのものが無い配置（配置ごとに1つ）",
+      "missing_part_references": 0,
+      "unresolved_rel_references": 0,
+      "unreferenced_pictures": 0,
+      "external_links": 0
+    },
+    "images_not_decodable": {
+      "count": 0,
+      "method": "抽出はしたがそのままでは画素へ復号できない転記対象画像（一意バイト列）の数（EMF/WMF・HD Photo・壊れた画像等。Pillow のヘッダー判定。転記には Office 等での描画が別に要る。理由はMDの画像一覧）",
+      "reasons": {}
+    },
+    "ole_preview_images": {
+      "count": 0,
+      "method": "OLE の代替表示プレビュー配置の数（存在・パーツ・大きさはMDに記録するが、抽出・転記の対象にしていない。任意 OLE の見た目はここにしか無いことがある）"
+    },
+    "image_references_out_of_scope": {
+      "count": 0,
+      "method": "テーマ・スタイル・glossary 等の書式定義や文書部品の中の画像参照（a:blip / v:imagedata の粗い数。配置として抽出していない）",
+      "parts": []
     },
     "media_files": {
       "count": 0,
@@ -526,7 +711,63 @@
   "requirements.xlsx": {
     "images": {
       "count": 0,
-      "method": "描画パーツ上の xdr:pic の数（画像は出力されない）"
+      "method": "画像配置の数（描画 pic・図形/線の塗り・シート背景・ヘッダー/フッターやコメントのVML・セル内画像・グラフ/描画パーツ。mc:Fallback のコピーは除く。変換統計が無い単独呼び出しでは描画パーツ上の xdr:pic 数だけ）。抽出と転記対応は image_transcripts、画像内の文字自体は正本に無い"
+    },
+    "image_transcripts": {
+      "count": 0,
+      "method": "転記ファイル（<抽出先>/<sha256先頭16>.transcript.md）が無い転記対象画像（一意バイト列）の数。対象は描画 pic・図形/線の塗り・シート背景・VML画像・セル内画像（richData、セル対応は未解析）・グラフ/描画パーツ内の参照。placements は配置数（種類別内訳あり）、unique_media は転記対象の一意バイト列、unchecked は出力先未指定で未確認。a14:imgLayer・OLE代替表示・外部リンク・参照切れは母数に入れず別項目/内訳に数える。転記の順序の材料は _image-priority.md / .json",
+      "placements": 0,
+      "placements_by_kind": {},
+      "media_references": 0,
+      "display_references": 0,
+      "svg_references": 0,
+      "unique_media": 0,
+      "unique_svg_media": 0,
+      "external_links": 0,
+      "img_layer_references": 0,
+      "ole_preview_placements": 0,
+      "missing_part_references": 0,
+      "unresolved_rel_references": 0,
+      "unreferenced_pictures": 0,
+      "extracted": 0,
+      "transcribed": 0,
+      "untranscribed": 0,
+      "unchecked": 0,
+      "undecodable": 0,
+      "with_alt_text": 0,
+      "out_of_scope_references": 0
+    },
+    "svg_text_elements": {
+      "count": 0,
+      "method": "転記対象 SVG（一意バイト列）内の空でない <text> 要素の総数。本文は正本に抽出していない（pptx と同じ理由）。<text> の無い SVG も文字が無い証明ではない",
+      "svg_media": 0,
+      "parse_failures": 0
+    },
+    "image_layer_references": {
+      "count": 0,
+      "method": "a:blip 拡張 a14:imgLayer の参照数（記録のみで、抽出・転記の対象にしていない）"
+    },
+    "image_references_unresolved": {
+      "count": 0,
+      "method": "絵を特定できない画像参照/配置の数: 参照先パーツが無い参照＋rels に無い rId の参照＋表示用参照そのものが無い配置（配置ごとに1つ）",
+      "missing_part_references": 0,
+      "unresolved_rel_references": 0,
+      "unreferenced_pictures": 0,
+      "external_links": 0
+    },
+    "images_not_decodable": {
+      "count": 0,
+      "method": "抽出はしたがそのままでは画素へ復号できない転記対象画像（一意バイト列）の数（EMF/WMF・HD Photo・壊れた画像等。Pillow のヘッダー判定。転記には Office 等での描画が別に要る。理由はMDの画像一覧）",
+      "reasons": {}
+    },
+    "ole_preview_images": {
+      "count": 0,
+      "method": "OLE の代替表示プレビュー配置の数（存在・パーツ・大きさはMDに記録するが、抽出・転記の対象にしていない。任意 OLE の見た目はここにしか無いことがある）"
+    },
+    "image_references_out_of_scope": {
+      "count": 0,
+      "method": "テーマ・スタイル・glossary 等の書式定義や文書部品の中の画像参照（a:blip / v:imagedata の粗い数。配置として抽出していない）",
+      "parts": []
     },
     "media_files": {
       "count": 0,

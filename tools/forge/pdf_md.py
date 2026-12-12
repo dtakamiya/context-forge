@@ -319,12 +319,18 @@ def _filter_names(stream) -> list:
     names = []
     for f in stream.get_filters() or []:
         f = f[0] if isinstance(f, (tuple, list)) else f
-        names.append(str(getattr(f, "name", f)).lstrip("/"))
+        n = str(getattr(f, "name", f)).lstrip("/")
+        names.append({"AHx": "ASCIIHexDecode", "A85": "ASCII85Decode", "LZW": "LZWDecode",
+                      "Fl": "FlateDecode", "RL": "RunLengthDecode", "CCF": "CCITTFaxDecode",
+                      "DCT": "DCTDecode"}.get(n, n))   # インライン画像の略記
     return names
 
 
 def _cs_name(v) -> str:
-    return str(getattr(v, "name", v)).lstrip("/")
+    name = str(getattr(v, "name", v)).lstrip("/")
+    # インライン画像の略記（/CS /RGB 等。2026-12-12 独立検証で未抽出になっていた）
+    return {"G": "DeviceGray", "RGB": "DeviceRGB", "CMYK": "DeviceCMYK",
+            "I": "Indexed"}.get(name, name)
 
 
 def _image_bytes(img: LTImage):
@@ -704,7 +710,11 @@ def _convert(path: Path, media_dir, stats: PdfStats, rel: str = None):
             for img in images:
                 data, kind = _image_bytes(img)
                 rec = {"page": i, "pixels": list(img.srcsize), "filters": _filter_names(img.stream),
-                       "extracted": None, "reason": None, "transcribed": None}
+                       "extracted": None, "reason": None, "transcribed": None,
+                       # 以下は転記優先順位表（image_priority.py）の材料。座標は pt、左上原点
+                       "rect_pt": [img.x0, layout.height - img.y1, img.x1, layout.height - img.y0],
+                       "page_pt": [layout.width, layout.height],
+                       "sha16": None, "transcript": None, "size_bytes": None, "ext": None}
                 desc = (f"画像 配置 x={_f(img.x0)}-{_f(img.x1)} y={_f(layout.height - img.y1)}-"
                         f"{_f(layout.height - img.y0)}pt、{img.srcsize[0]}x{img.srcsize[1]}画素、"
                         f"フィルタ {'/'.join(rec['filters']) or 'なし'}")
@@ -723,9 +733,10 @@ def _convert(path: Path, media_dir, stats: PdfStats, rel: str = None):
                         tr = media_dir / (sha + ".transcript.md")
                         extracted[sha] = (f"media/{media_dir.name}/{sha}{kind}",
                                           f"media/{media_dir.name}/{sha}.transcript.md",
-                                          tr.is_file() and bool(tr.read_text(encoding="utf-8").strip()))
+                                          tr.is_file() and bool(tr.read_text(encoding="utf-8", errors="replace").strip()))
                     rel, tr_rel, done = extracted[sha]
                     rec["extracted"], rec["transcribed"] = rel, done
+                    rec.update(sha16=sha, transcript=tr_rel, size_bytes=len(data), ext=kind)
                     out.append(note(desc + f"。抽出先 {rel}、転記 {'済み' if done else '未了'}（{tr_rel}）。"
                                     "転記は正本に取り込まない。"))
                 stats.images.append(rec)

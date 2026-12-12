@@ -19,7 +19,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 ./context-forge <コマンド> --help
 
 # 同梱サンプル（--src/--out 省略時の既定は sample/ -> md/）
-./context-forge convert            # md/<資料名>.md と md/_loss.json・_convert-report.json
+./context-forge convert            # md/<資料名>.md と _loss.json・_convert-report.json・_image-priority.md/.json
 ./context-forge convert --no-images # スライド画像化をしない（既定は画像化。soffice + pdftoppm が無ければ理由つきでスキップ）
 ./context-forge verify
 .venv/bin/python tests/test_forge.py
@@ -99,11 +99,11 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 | `tools/forge_tree.py` | 対象ファイルの列挙（再帰・対象外の理由・出力衝突）。変換器・検証器・ガイドで共有 |
 | `tools/docx_revisions.py` | docx 変更履歴ガード（検出要素・走査パーツの正本）。変換器・検証器で共有 |
 | `skills/context-forge/` | Claude Code スキル（エージェント向け手順。グローバル設定へは未投入） |
-| `tools/forge_md.py`, `tools/forge/` | 忠実MD化（docx_md / docx_numbering / xlsx_md / xlsx_xml / pptx_md / pptx_model / pptx_geom / pptx_media / pdf_md / embedded / markup）と喪失レポート（loss） |
+| `tools/forge_md.py`, `tools/forge/` | 忠実MD化（docx_md / docx_numbering / xlsx_md / xlsx_xml / pptx_md / pptx_model / pptx_geom / pptx_media / office_media / image_priority / pdf_md / embedded / markup）と喪失レポート（loss） |
 | `tools/forge_guide.py`, `docs/reading-guide.md` | 読みガイド雛形・図形id引用検証と、ガイド/画像転記の手順 |
 | `tools/verify_fidelity.py` | 元資料を独立に走査する忠実度検証（pdf は pypdf の別経路）と描画照合（`--pdf`） |
 | `tools/make_sample*.py`, `sample/` | 架空サンプルと生成スクリプト（docx・pptx・xlsx・pdf の意地悪サンプルを含む） |
-| `md/` | 変換結果一式（`_fidelity.json` は検証結果、`_loss.json` は喪失レポート、`_convert-report.json` は変換/対象外/失敗の記録） |
+| `md/` | 変換結果一式（`_fidelity.json` は検証結果、`_loss.json` は喪失レポート、`_image-priority.md/.json` は画像転記の優先順位表、`_convert-report.json` は変換/対象外/失敗の記録） |
 | `tests/test_forge.py` | 変換器・検証器のテスト（検証器が欠落/無印の追加を検出できることも確認） |
 | `legacy/structured-prototype/` | 旧・構造化試作（下記） |
 
@@ -114,7 +114,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 `ingest.py` の sample パスだけ移動に合わせて修正。`make_sample.py` と `sample/` は共用なので残置）。
 別工程でシステム要件を作るとき、`md/` を入力にしてこの構造化・確認キューの考え方を再利用できる。
 
-## 結果（2026-12-12 再確認。変換器 1.4、`verify_fidelity.py`）
+## 結果（2026-12-12 再確認。変換器 1.5、`verify_fidelity.py`）
 
 | 資料 | 断片 | 欠落 | カバレッジ | 順序逆転 | 変換器の行 | 余分文字 | 採番段落 |
 |---|---|---|---|---|---|---|---|
@@ -167,6 +167,39 @@ project-plan.docx 64/64 とも採番一致100%、コメント132件は全件ア�
   （展開済みは内訳の `output`。孤児を含むパーツ数は `embedded_workbook_parts`）。
   容器単位の全面検査（C）は未実施で、状態注記の厳密な置き場所や埋め込みの
   参照回数までは見ていない（docs/limitations.md）。
+
+## 変換器1.5: 画像の段（2026-12-12、移行メモ）
+
+詳細と実測・独立検証は [docs/image-stage-2026-12-12.md](docs/image-stage-2026-12-12.md)。同梱 `md/` は再生成済み。
+
+- docx/xlsx の画像を pptx/pdf と同じ `media/<資料名>/<sha256先頭16>.<拡張子>` へ抽出し、
+  `<sha256先頭16>.transcript.md` の転記置き場を示す。pic だけでなく図形/線の塗り、
+  VML、背景、ヘッダー/フッター・脚注・コメント・テキストボックス・表、xlsx の
+  シート背景・セル内画像（セル対応は未解析）、グラフ/SmartArt/描画パーツ内参照を含む。
+  位置・代替テキスト・配置サイズ・重複配置・切り抜きを残し、OLE 代替表示と
+  a14:imgLayer は記録のみ、`mc:Fallback` とテーマ等は対象外として列挙/計数する。
+  EMF/WMF 等は抽出できても画素へ復号できないことを理由つきで数える。
+  pptx はスライド上の p:pic のままで、塗り・背景・マスタ等は対象外計数を追加した。
+- 展開した埋め込みブックの画像は `media/<資料名>/embedded-<ブックのハッシュ>/`。
+  未展開ブック・任意 OLE の中の画像は対象外。
+- 変換のたびに `<出力>/_image-priority.md` と `.json` を出す（画像0件、テキスト層の
+  無い pdf を含む）。配置サイズ・画素数・文字らしさ（Pillow の標本画素分布。OCR なし）・
+  文脈・参照回数の成分と根拠、手がかりを併記する。**スコアは重要さや文字の有無の
+  判定ではない。** 転記できない・対象外は未転記と分ける。
+- 検証器は `image_checks` / `image_missing` を追加。Office は zip/XML、pdf は pypdf の
+  コンテンツストリームを独立走査し、件数・抽出実体・転記の有無等を見る。
+  画像内の文字、転記の正しさ、配置サイズ、スコアは対象外。
+- **旧版 MD**: 画像のある docx/xlsx は画像検査で不合格になるため再変換が要る。
+  画像の無い資料、画素数追記だけが無い旧 pptx、配置注記と抽出実体が揃った旧 pdf は
+  版表記だけでは落とさないが、優先順位表と1.5の喪失項目には再変換が要る。
+  転記を書いた後も申告と実体を揃えるため再変換する。
+- 公開実物22件（/tmp のみ。実物・全文・画像は repo に入れない）は全件欠落0・余分0・
+  画像不備0。優先順位表は未転記499件、転記できない・対象外18件、復号不能4件。
+  ただしヘッダー/フッター・背景・図形塗り・セル内画像等は実物コーパスに無く、
+  合成テストでの確認にとどまる。
+  独立検証ではリハーサル342件の帯を目視し、上位15件は全て文字のある図・表、
+  下位15件は全て一色・空白・断片だった（中位に2画素幅の線の断片が来る等の
+  外れ例と、直した欠陥8件は docs/image-stage-2026-12-12.md。精度とは言わない）。
 
 ## docx: 変更履歴ガード（2026-12-12）
 
@@ -285,9 +318,9 @@ pdf 形式の対応（前節）とは別物。Office 資料を LibreOffice（`so
 
 | 形式 | 項目（数え方は JSON の method に記載） |
 |---|---|
-| docx | 変更履歴（変換できた資料では常に0。あれば変換自体を止める。`w:trackRevisions` 設定の有無つき）、画像参照（a:blip・v:imagedata）、media ファイル、OLE、動画、未対応の採番書式（書式別）、結果の無いフィールド（種類別）、アンカー不明コメント。グラフ/SmartArt は出力済み（count=参照切れ分）、埋め込みブック/OLE は count=未展開数（展開済みは output）、隠し/白文字・フィールド・入れ子表、分母 |
-| pptx | 画像（p:pic）、media ファイル、未接続/片側接続のコネクタ（参考に両端接続数）、未接続端点の候補あり/拮抗/なし、矢印図形の端点と未計算数、レーン未検出スライド、画像の転記済み/未転記（a:blip＋asvg:svgBlip）、SVG内<text>要素数、画像レイヤー参照、参照切れ、OLE（スライド/マスタ別）、動画・音声、マスタ/レイアウト文字（出力済み）、コメント件数、分母。グラフ/SmartArt/OLE は docx と同じ |
-| xlsx | 画像、media ファイル、OLE、ハイパーリンク先、スレッドコメント、行・列既定書式の solid 塗り、solid 以外のパターン塗り、RRGGBBに解決できない塗り、拡張（x14）の条件付き書式。解消済み項目（空セル塗り・標準＋x14の検証・標準の条件付き書式・印刷タイトル・描画図形の文字・グラフ/SmartArt・文字色）は count=未出力数、出力済み件数は内訳。太字等のセル数と分母も |
+| docx | 変更履歴（変換できた資料では常に0。あれば変換自体を止める。`w:trackRevisions` 設定の有無つき）、画像配置・未転記・SVG文字要素・レイヤー・参照切れ・復号不能・OLEプレビュー・対象外参照・埋め込みブック画像、media ファイル、OLE、動画、未対応の採番書式（書式別）、結果の無いフィールド（種類別）、アンカー不明コメント。グラフ/SmartArt は出力済み（count=参照切れ分）、埋め込みブック/OLE は count=未展開数（展開済みは output）、隠し/白文字・フィールド・入れ子表、分母 |
+| pptx | 画像（p:pic）、対象外画像参照（塗り・背景・マスタ等）、media ファイル、未接続/片側接続のコネクタ（参考に両端接続数）、未接続端点の候補あり/拮抗/なし、矢印図形の端点と未計算数、レーン未検出スライド、画像の転記済み/未転記（a:blip＋asvg:svgBlip）、SVG内<text>要素数、画像レイヤー参照、参照切れ、OLE（スライド/マスタ別）、動画・音声、マスタ/レイアウト文字（出力済み）、コメント件数、分母。グラフ/SmartArt/OLE は docx と同じ |
+| xlsx | 画像配置・未転記・SVG文字要素・レイヤー・参照切れ・復号不能・OLEプレビュー・対象外参照・埋め込みブック画像、media ファイル、OLE、ハイパーリンク先、スレッドコメント、行・列既定書式の solid 塗り、solid 以外のパターン塗り、RRGGBBに解決できない塗り、拡張（x14）の条件付き書式。解消済み項目（空セル塗り・標準＋x14の検証・標準の条件付き書式・印刷タイトル・描画図形の文字・グラフ/SmartArt・文字色）は count=未出力数、出力済み件数は内訳。太字等のセル数と分母も |
 | pdf | テキスト層の無いページ、対応付けられない文字（フォント別）、未転記画像と未抽出画像 `unextracted_images`（別項目、理由別）、ベクタ描画、白文字・不可視・ページ外の文字数（参考）、注釈の見た目（AP）、添付、JavaScript・アクション、抽出ライブラリの警告。読み順の近似は数えられない喪失として明記 |
 
 ## PPTサンプル（意地悪）と取得状況

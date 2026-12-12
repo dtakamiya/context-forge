@@ -23,8 +23,11 @@ xlsx はセル値・コメント・数式に加え、データ検証（x14拡張
 SmartArt データの文字を断片にする。埋め込み xlsx（OLE・グラフのブック）は展開ブロックを再帰的に xlsx として照合し、こちらが読めるブックのブロックの欠けも欠落に数える（読めない壊れたブックは理由つき未展開注記の有無だけ。参照回数は見ない。任意 OLE・軸目盛り等の描画文字列は対象外）。隠し/白文字・フィールド・入れ子表・xlsx 文字色（セル全体と部分 run）・a:fld の状態注記と、冒頭 sha256（全長）の元ファイルとの一致も見る（状態注記の厳密な置き場所や、塗り・印刷タイトル等の書式の事実は見ていない。docs/limitations.md）。
 docx の自動採番ラベルは XML に無い文字のため、出所コメントの申告（num="…" @L…）どおりの位置にあるものだけ
 残余から除く（採番の正しさは保証しない）。--pdf で LibreOffice の描画文字と照合する（無ければ理由つきでスキップ）。
+画像は、配置・参照の件数（pdf は pypdf のコンテンツストリーム走査）、抽出ファイルの
+実体（ハッシュ）、転記の有無の申告、代替テキストを独立に見る（image_checks / image_missing）。
 検証できないこと:
-  読み順の正しさ(pptx・pdf)、pdf の座標・行の束ね方、意味の保存、画像の転記、図形間の関係(矢印の向き等)の正しさ。
+  読み順の正しさ(pptx・pdf)、pdf の座標・行の束ね方、意味の保存、画像内の文字と転記の正しさ、
+  配置サイズ・優先順位表のスコア、図形間の関係(矢印の向き等)の正しさ。
   断片が短い場合の別箇所での偶然一致（消費方式で緩和するが皆無にはならない）。
 """
 from __future__ import annotations
@@ -562,7 +565,7 @@ def _pdf_aux_fragments(reader):
     return [x for x in out if x.strip()]
 
 
-def check_pdf(src, text, reader=None):
+def check_pdf(src, text, reader=None, md_dir=None):
     """(主指標の辞書, 変換器行数)。文字0件の『欠落0』を通さないため、テキスト層なしは例外。"""
     reader = reader or _pdf_reader(src)
     page_texts = [(p.extract_text() or "") for p in reader.pages]
@@ -610,7 +613,10 @@ def check_pdf(src, text, reader=None):
         else:
             remaining = remaining[:i] + "\0" + remaining[i + len(key):]
     aux_residue = "".join(ch for ch in remaining if ch not in "\0\n" and ch not in SYNTAX_CHARS)
+    img_total, img_missing, img_info = _check_pdf_images(reader, text, md_dir)
     return {
+        "image_checks": img_total, "image_missing": len(img_missing),
+        "image_missing_samples": img_missing[:10], "image_info": img_info,
         "fragments": total, "missing": missing, "residue_chars": extra + len(aux_residue),
         "residue_sample": aux_residue[:80],
         "missing_samples": samples[:10],
@@ -629,6 +635,408 @@ def check_pdf(src, text, reader=None):
     }, n_notes
 
 
+
+# ------------------------------------------------------------ 画像の検査（独立経路）
+# 画像内の文字そのものは機械検証の対象外（転記は視覚読み取り）。ここで見るのは、
+# 元資料を独立に走査した画像配置・参照の件数と、MD の画像一覧・抽出ファイルの実体
+# （バイト列のハッシュ）・転記の有無の申告が食い違っていないことだけ。
+# 「何を配置と数えるか」の定義は変換器と同じ（forge/office_media.py 冒頭の線引き。
+# docx/xlsx は pic・図形/線の塗り・VML・背景・セル内画像・グラフ/描画パーツ、
+# pptx はスライド上の p:pic だけ、mc:Fallback のコピーとテーマ等は対象外）で、
+# 走査のコードは標準ライブラリだけで別に書く。配置サイズ・切り抜き・優先順位表の
+# スコアは見ていない。出力先未指定で未抽出と明記された MD（直接変換）は、抽出
+# ファイルの実体までは要求しない（件数は image_info に残す）。
+_V = "urn:schemas-microsoft-com:vml"
+_O = "urn:schemas-microsoft-com:office:office"
+_ASVG = "http://schemas.microsoft.com/office/drawing/2016/SVG/main"
+_A14 = "http://schemas.microsoft.com/office/drawing/2010/main"
+_IMG_DISPLAY = ("a:blip", "a:blip(r:link)", "asvg:svgBlip", "v:imagedata", "v:fill",
+                "picture(r:id)", "richData")
+
+
+def _ln(el):
+    return el.tag.split("}")[1] if isinstance(el.tag, str) and "}" in el.tag else el.tag
+
+
+def _ns_of(el):
+    return el.tag[1:].split("}")[0] if isinstance(el.tag, str) and el.tag.startswith("{") else ""
+
+
+def _part_rels(z, part):
+    import posixpath
+    d, base = posixpath.split(part)
+    relp = posixpath.join(d, "_rels", base + ".rels")
+    if relp not in z.namelist():
+        return {}
+    out = {}
+    for rel in ET.fromstring(z.read(relp)):
+        tgt, ext = rel.get("Target") or "", rel.get("TargetMode") == "External"
+        if not ext:
+            tgt = tgt[1:] if tgt.startswith("/") else posixpath.normpath(posixpath.join(d, tgt))
+            from urllib.parse import unquote
+            if tgt not in z.namelist() and unquote(tgt) in z.namelist():
+                tgt = unquote(tgt)      # OPC の URI 符号化（%20 等）
+        out[rel.get("Id")] = ((rel.get("Type") or "").rsplit("/", 1)[-1], tgt, ext)
+    return out
+
+
+def _img_target(host, rid, external=False):
+    rel = host.get(rid)
+    if rel is None:
+        return f"unresolved:{rid}"
+    return ("external:" + rel[1]) if (external or rel[2]) else rel[1]
+
+
+def _blip_refs_v(blip, host):
+    out = []
+
+    def add(role, rid, external=False):
+        if rid is not None:
+            out.append((role, _img_target(host, rid, external)))
+    add("a:blip", blip.get(RELNS + "embed"))
+    add("a:blip(r:link)", blip.get(RELNS + "link"), True)
+    for e in blip.iter(f"{{{_ASVG}}}svgBlip"):
+        add("asvg:svgBlip", e.get(RELNS + "embed"))
+        add("asvg:svgBlip", e.get(RELNS + "link"), True)
+    for e in blip.iter(f"{{{_A14}}}imgLayer"):
+        add("a14:imgLayer", e.get(RELNS + "embed"))
+    return out
+
+
+def _img_placements(root, part, host, pptx=False):
+    """[(種類, [(参照の種類, 対象)], 代替テキスト, 図形id)]。mc:Fallback は除く
+    （pptx で Choice の無い AlternateContent は変換器が Fallback を歩くので数える）。"""
+    par = {c: e for e in root.iter() for c in e}
+
+    def ancestors(el):
+        a = par.get(el)
+        while a is not None:
+            yield a
+            a = par.get(a)
+
+    def alt_of(el):
+        cnv = next((e for e in el.iter() if _ln(e) == "cNvPr"), None)
+        alt = cnv.get("descr", "") if cnv is not None else ""
+        if not alt and not any(_ln(a) in ("grpSp", "wgp") for a in ancestors(el)):
+            for a in ancestors(el):
+                if _ln(a) in ("inline", "anchor"):
+                    d = next((c for c in a if _ln(c) == "docPr"), None)
+                    alt = d.get("descr", "") if d is not None else ""
+                    break
+        return alt, (cnv.get("id", "") if cnv is not None else "")
+    out = []
+
+    def walk(el):
+        if not isinstance(el.tag, str):
+            return
+        if el.tag == MC + "Fallback":
+            parent = par.get(el)
+            if not (pptx and parent is not None and parent.find(MC + "Choice") is None):
+                return
+        name, ns = _ln(el), _ns_of(el)
+        if pptx and name == "oleObj":
+            return                      # OLE のプレビュー pic は配置に数えない
+        if name == "pic" and (not pptx or ns == P.strip("{}")):
+            fill = next((e for e in el if _ln(e) == "blipFill"), None)
+            blip = fill.find(A + "blip") if fill is not None else None
+            alt, sid = alt_of(el)
+            out.append(("picture", _blip_refs_v(blip, host) if blip is not None else [], alt, sid))
+            return
+        if not pptx and name == "blipFill" and ns == A.strip("{}"):
+            blip = el.find(A + "blip")
+            shape = next((a for a in ancestors(el)
+                          if _ln(a) in ("wsp", "sp", "cxnSp", "grpSp", "wgp")), None)
+            alt, sid = alt_of(shape) if shape is not None else ("", "")
+            out.append(("shape_fill", _blip_refs_v(blip, host) if blip is not None else [], alt, sid))
+            return
+        if not pptx and name in ("imagedata", "fill") and ns == _V:
+            rid = el.get(RELNS + "id") or el.get(f"{{{_O}}}relid") or el.get(f"{{{_O}}}href")
+            if name == "fill" and not rid:
+                pass
+            else:
+                shape = next((a for a in ancestors(el)
+                              if _ln(a) in ("shape", "rect", "oval", "roundrect", "background")), None)
+                ole = any(_ln(a) == "object" for a in ancestors(el))
+                out.append(("ole_preview" if ole else "vml",
+                            [(f"v:{name}", _img_target(host, rid))] if rid else [],
+                            shape.get("alt", "") if shape is not None else "",
+                            shape.get("id", "") if shape is not None else ""))
+                return
+        if not pptx and name == "blip" and ns == A.strip("{}"):
+            out.append(("other", _blip_refs_v(el, host), "", ""))
+            return
+        for ch in el:
+            walk(ch)
+    walk(root)
+    return out
+
+
+def _office_expected(z, kind):
+    """(配置 [(パーツ, 種類, 参照, 代替)], メディア接頭辞)。変換器と同じ範囲の定義。"""
+    names, places, scanned = z.namelist(), [], set()
+
+    def scan(part, pptx=False, adjust=None):
+        scanned.add(part)
+        try:
+            root = ET.fromstring(z.read(part))
+        except Exception:
+            return
+        for k, refs, alt, sid in _img_placements(root, part, _part_rels(z, part), pptx):
+            places.append((part, adjust(k, sid) if adjust else k, refs, alt))
+    if kind == "docx":
+        for n in sorted(names):
+            if re.match(r"word/(document|header\d*|footer\d*|footnotes|endnotes|comments)\.xml$", n):
+                scan(n)
+        prefix = "word/media/"
+        other = r"word/(charts/[^/]+|diagrams/[^/]+|drawings/[^/]+)\.(xml|vml)$"
+    elif kind == "xlsx":
+        for _name, sp in _sheet_paths(z):
+            if sp not in names:
+                continue
+            scanned.add(sp)
+            root, host = ET.fromstring(z.read(sp)), _part_rels(z, sp)
+            for pic in root.iter(S + "picture"):
+                rid = pic.get(RELNS + "id")
+                places.append((sp, "background",
+                               [("picture(r:id)", _img_target(host, rid))] if rid else [], ""))
+            ole_ids = {o.get("shapeId") for o in root.iter(S + "oleObject")}
+            for typ, dpart, _e in host.values():
+                if typ == "drawing" and dpart in names:
+                    scan(dpart)
+            for tag in ("legacyDrawingHF", "legacyDrawing"):
+                for el in root.iter(S + tag):
+                    vpart = host.get(el.get(RELNS + "id"), ("", "", False))[1]
+                    if vpart in names:
+                        def adjust(k, sid, ids=ole_ids):
+                            m = re.search(r"(\d+)$", sid or "")
+                            return "ole_preview" if m and m.group(1) in ids else k
+                        scan(vpart, adjust=adjust)
+        part = "xl/richData/richValueRel.xml"
+        if part in names:
+            scanned.add(part)
+            host = _part_rels(z, part)
+            try:
+                for el in ET.fromstring(z.read(part)).iter():
+                    rid = el.get(RELNS + "id") if isinstance(el.tag, str) else None
+                    if rid:
+                        places.append((part, "cell_image",
+                                       [("richData", _img_target(host, rid))], ""))
+            except Exception:
+                pass
+        prefix = "xl/media/"
+        other = r"xl/(charts/[^/]+|diagrams/[^/]+|drawings/[^/]+)\.(xml|vml)$"
+    else:   # pptx: プレゼンテーションのスライド部品だけ（マスタ/レイアウト/ノートは対象外）
+        pres = ET.fromstring(z.read("ppt/presentation.xml"))
+        host = _part_rels(z, "ppt/presentation.xml")
+        sld_ids = pres.find(P + "sldIdLst")
+        for sid in sld_ids if sld_ids is not None else []:
+            part = host.get(sid.get(RELNS + "id"), ("", "", False))[1]
+            if part in names:
+                scan(part, pptx=True)
+        return places, "ppt/media/"
+    for n in sorted(names):
+        if n not in scanned and re.match(other, n):
+            scan(n)
+    return places, prefix
+
+
+def _check_office_images(z, kind, text, md_dir):
+    """(検査数, 不備, 情報)。MD の画像一覧と抽出ファイルの実体を独立走査と突き合わせる。"""
+    import hashlib
+    places, prefix = _office_expected(z, kind)
+    expected = {}
+
+    def entry(key, **kw):
+        return expected.setdefault(key, {"refs": 0, "target": False, "parts": [], **kw})
+    for part, k, refs, _alt in places:
+        if not any(r in _IMG_DISPLAY for r, _ in refs):
+            entry(("no_reference", len(expected), part), status="no_reference")["refs"] += 1
+        for role, target in refs:
+            if target.startswith("external:"):
+                e = entry(target, status="external")
+            elif target.startswith("unresolved:"):
+                e = entry((part, target), status="unresolved_rel")
+            elif target not in z.namelist():
+                e = entry(("missing", target), status="missing_part")
+            else:
+                sha = hashlib.sha256(z.read(target)).hexdigest()
+                e = entry(sha, status="embedded", sha=sha)
+                if target not in e["parts"]:
+                    e["parts"].append(target)
+                if role in _IMG_DISPLAY and k != "ole_preview":
+                    e["target"] = True
+            e["refs"] += 1
+    section = text.split("## 〔画像一覧〕", 1)[1] if "## 〔画像一覧〕" in text else ""
+    listed = [l for l in section.split("\n")
+              if l.startswith("> 【変換器】") and re.search(r"参照=\d+箇所", l)]
+    missing, unchecked = [], 0
+    by_sha = {}
+    for l in listed:
+        m = re.search(r"sha256先頭16=([0-9a-f]{16})", l)
+        if m:
+            by_sha.setdefault(m.group(1), []).append(l)
+    for e in expected.values():
+        if e["status"] != "embedded":
+            continue
+        lines = by_sha.get(e["sha"][:16], [])
+        if len(lines) != 1:
+            missing.append(f"画像一覧に {e['sha'][:16]}（{','.join(e['parts'])}）が"
+                           f"{len(lines)}件（1件のはず）")
+            continue
+        line = lines[0]
+        n = int(re.search(r"参照=(\d+)箇所", line).group(1))
+        if n != e["refs"]:
+            missing.append(f"画像 {e['sha'][:16]} の参照数 MD{n}件/元{e['refs']}件")
+        if not e["target"]:
+            continue
+        if "抽出先=未抽出（出力先が指定されていない）" in line:
+            unchecked += 1
+            continue
+        # 資料名に「; 転記」「）」等があっても切らないよう、ハッシュ名までを錨にする
+        m = re.search(r"抽出先=(.+?" + e["sha"][:16] + r"\.[A-Za-z0-9]+); 転記", line)
+        if not m:
+            missing.append(f"画像 {e['sha'][:16]} の抽出先がMDに無い")
+            continue
+        f = (md_dir / m.group(1)) if md_dir is not None else None
+        if f is None or not f.is_file():
+            missing.append(f"抽出ファイルが無い {m.group(1)}")
+        elif hashlib.sha256(f.read_bytes()).hexdigest() != e["sha"]:
+            missing.append(f"抽出ファイルの中身が元と違う {m.group(1)}")
+        tr = re.search(r"転記あり=(.+?" + e["sha"][:16] + r"\.transcript\.md)（", line)
+        no = re.search(r"転記なし（置き場=(.+?" + e["sha"][:16] + r"\.transcript\.md)）", line)
+        if bool(tr) == bool(no):
+            missing.append(f"画像 {e['sha'][:16]} の転記の有無がMDから読めない")
+        elif md_dir is not None:
+            t = md_dir / (tr or no).group(1)
+            exists = t.is_file() and bool(t.read_text(encoding="utf-8", errors="replace").strip())
+            if exists != bool(tr):
+                missing.append(f"転記の有無が実体と違う {(tr or no).group(1)}"
+                               "（転記を書いたら再変換すること）")
+    for status, marker in (("external", "外部リンク画像="), ("missing_part", "メディアが見つからない"),
+                           ("unresolved_rel", "参照先が解決できない"),
+                           ("no_reference", "表示用メディア参照が無い")):
+        want = [e for e in expected.values() if e["status"] == status]
+        got = [l for l in listed if marker in l]
+        if len(got) != len(want):
+            missing.append(f"{status} の画像一覧 MD{len(got)}件/元{len(want)}件")
+    if len(listed) != len(expected):
+        missing.append(f"画像一覧の項目数 MD{len(listed)}件/元{len(expected)}件")
+    alts = [a for _p, _k, _r, a in places if a]
+    for a, n in Counter(alts).items():
+        shown = re.sub(r"\r\n|[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]", "<br>", a)
+        if text.count("代替テキスト=" + shown) < n:   # 同文の片方削除も見る（件数まで）
+            missing.append(f"代替テキストがMDに無い/足りない「{a[:40]}」（元{n}件）")
+    media = [n for n in z.namelist() if n.startswith(prefix) and not n.endswith("/")]
+    for n in media:
+        if n not in text:
+            missing.append(f"メディア {n} がMDのどこにも出ていない")
+    info = {"placements": len(places), "entries": len(expected),
+            "targets": sum(1 for e in expected.values() if e["target"]),
+            "unchecked_no_output": unchecked, "media_files": len(media),
+            "definition": "配置・参照の件数、抽出ファイルのハッシュ、転記の有無、代替テキスト。"
+                          "画像内の文字・配置サイズ・優先順位表のスコアは対象外"}
+    return len(expected) + len(alts) + len(media), missing, info
+
+
+def _pdf_image_placements(reader):
+    """pypdf のコンテンツストリーム走査: ページごとの画像配置 [(幅, 高さ)|None]。
+
+    変換器（pdfminer）とは別経路で、Do の画像 XObject とインライン画像を数え、
+    Form XObject は再帰する。注釈の見た目（AP）・Type3 フォント・タイルパターンの
+    中の画像は、変換器のページ配置にも入らないため数えない。
+    """
+    from pypdf.generic import ContentStream
+
+    def obj(v):
+        return v.get_object() if hasattr(v, "get_object") else v
+
+    def walk(content, resources, depth, stack):
+        out = []
+        if depth > 10 or content is None:
+            return out
+        xobjs = obj((resources or {}).get("/XObject")) or {}
+        for operands, op in ContentStream(content, None).operations:
+            if op == b"INLINE IMAGE":
+                d = operands[0] if isinstance(operands, (list, tuple)) and operands else operands
+                d = d if isinstance(d, dict) else {}
+                w = d.get("/W") or d.get("/Width")
+                h = d.get("/H") or d.get("/Height")
+                out.append((int(w), int(h)) if w and h else None)
+            elif op == b"Do" and operands:
+                xo = obj(xobjs.get(str(operands[0])))
+                if xo is None:
+                    continue
+                st = str(xo.get("/Subtype", ""))
+                if st == "/Image":
+                    out.append((int(xo.get("/Width", 0)), int(xo.get("/Height", 0))))
+                elif st == "/Form" and id(xo) not in stack:
+                    out += walk(xo, obj(xo.get("/Resources")) or resources,
+                                depth + 1, stack | {id(xo)})
+        return out
+    pages = []
+    for page in reader.pages:
+        try:
+            pages.append(walk(page.get_contents(), obj(page.get("/Resources")) or {}, 0, set()))
+        except Exception:
+            pages.append(None)      # 読めないページは数えられない（不備として出す）
+    return pages
+
+
+def _check_pdf_images(reader, text, md_dir):
+    """(検査数, 不備, 情報)。配置数・画素数の多重集合・抽出実体・転記の有無。"""
+    import hashlib
+    expected = _pdf_image_placements(reader)
+    notes, current = {}, None
+    for line in text.split("\n"):
+        m = re.match(r"^## 〔ページ (\d+)〕$", line)
+        if m:
+            current = int(m.group(1))
+        elif line.startswith("## "):
+            current = None
+        elif current is not None and line.startswith("> 【変換器】画像 配置 "):
+            notes.setdefault(current, []).append(line)
+    missing, unchecked = [], 0
+    for i, want in enumerate(expected, 1):
+        got = notes.get(i, [])
+        if want is None:
+            missing.append(f"ページ{i} のコンテンツストリームを pypdf で読めず画像を数えられない")
+            continue
+        if len(got) != len(want):
+            missing.append(f"ページ{i} の画像配置 MD{len(got)}件/元{len(want)}件")
+        elif all(w is not None for w in want):
+            px = []
+            for l in got:
+                m = re.search(r"、(\d+)x(\d+)画素", l)
+                if m:
+                    px.append((int(m.group(1)), int(m.group(2))))
+            if Counter(px) != Counter(want):
+                missing.append(f"ページ{i} の画像の画素数が元と食い違う")
+        for l in got:
+            if "出力先未指定のため未抽出" in l:
+                unchecked += 1
+                continue
+            m = re.search(r"抽出先 (.+?/[0-9a-f]{16}\.[A-Za-z0-9]+)、転記 (済み|未了)（(.+?\.transcript\.md)）", l)
+            if not m:
+                if "未抽出（" not in l:
+                    missing.append(f"ページ{i} の画像に抽出先も未抽出の理由も無い")
+                continue
+            f = (md_dir / m.group(1)) if md_dir is not None else None
+            if f is None or not f.is_file():
+                missing.append(f"抽出ファイルが無い {m.group(1)}")
+            elif hashlib.sha256(f.read_bytes()).hexdigest()[:16] != f.stem:
+                missing.append(f"抽出ファイル名のハッシュと中身が違う {m.group(1)}")
+            if md_dir is not None:
+                t = md_dir / m.group(3)
+                exists = t.is_file() and bool(
+                    t.read_text(encoding="utf-8", errors="replace").strip())
+                if exists != (m.group(2) == "済み"):
+                    missing.append(f"転記の有無が実体と違う {m.group(3)}"
+                                   "（転記を書いたら再変換すること）")
+    total = sum(len(w or []) for w in expected)
+    return total, missing, {"placements": total, "unchecked_no_output": unchecked,
+                            "definition": "pypdf のコンテンツストリーム走査による配置数・画素数、"
+                                          "抽出ファイルのハッシュ、転記の有無。未抽出の理由の妥当性と"
+                                          "画像内の文字は対象外"}
 
 # ------------------------------------------------------------ 状態の検査（最小限）と埋め込み
 # 断片の有無だけでは、隠し文字が無印で本文化しても、赤字が消えても欠落0になる
@@ -848,8 +1256,8 @@ def _book_state(z, part):
     return "ok"
 
 
-def _check_embedded(z, blocks, depth=0, chain=(), main_text=""):
-    """埋め込み xlsx の照合。(断片数, 欠落, 残余, 状態数, 状態欠落, 展開数)
+def _check_embedded(z, blocks, depth=0, chain=(), main_text="", md_dir=None):
+    """埋め込み xlsx の照合。(断片数, 欠落, 残余, 状態数, 状態欠落, 展開数, 画像数, 画像不備)
 
     見るのはパーツごとの展開ブロックの有無と内側の中身で、参照回数は見ていない
     （同じブックへの複数参照の片方削除・ブロック複製は通る。docs/limitations.md）。
@@ -857,6 +1265,7 @@ def _check_embedded(z, blocks, depth=0, chain=(), main_text=""):
     import hashlib
     import io
     total, missing, residue, st_total, st_missing, n = 0, [], "", 0, [], 0
+    img_total, img_missing = 0, []
     if depth < MAX_EMBED_DEPTH:
         for part in sorted(z.namelist()):
             if not (part.lower().endswith(".xlsx") or "/embeddings/" in part):
@@ -881,7 +1290,7 @@ def _check_embedded(z, blocks, depth=0, chain=(), main_text=""):
         data = z.read(part)
         inner_main, inner_blocks = _split_embedded(body)
         try:
-            t, miss, res, _o, st, stm = _check_xlsx_text(io.BytesIO(data), inner_main)
+            t, miss, res, _o, st, stm, im, imm, _info = _check_xlsx_text(io.BytesIO(data), inner_main, md_dir)
             iz = zipfile.ZipFile(io.BytesIO(data))
         except Exception as ex:
             missing.append(f"埋め込みブロックを xlsx として照合できない {part}（{type(ex).__name__}）")
@@ -889,15 +1298,17 @@ def _check_embedded(z, blocks, depth=0, chain=(), main_text=""):
         n += 1
         total += t; missing += [f"{part}: {x}" for x in miss]; residue += res
         st_total += st; st_missing += [f"{part}: {x}" for x in stm]
+        img_total += im; img_missing += [f"{part}: {x}" for x in imm]
         with iz:
-            t, miss, res, st, stm, nn = _check_embedded(
+            t, miss, res, st, stm, nn, im, imm = _check_embedded(
                 iz, inner_blocks, depth + 1, chain + (hashlib.sha256(data).hexdigest(),),
-                inner_main)
+                inner_main, md_dir)
         total += t; missing += miss; residue += res; st_total += st; st_missing += stm; n += nn
-    return total, missing, residue, st_total, st_missing, n
+        img_total += im; img_missing += imm
+    return total, missing, residue, st_total, st_missing, n, img_total, img_missing
 
 
-def _check_xlsx_text(src, text):
+def _check_xlsx_text(src, text, md_dir=None):
     """xlsx 1件（埋め込みブロック除去済み）の照合。埋め込みブックにも同じ定義を使う。"""
     cells = extract_xlsx(src)
     frags = [v for _, v, k in cells]
@@ -919,7 +1330,11 @@ def _check_xlsx_text(src, text):
     if hasattr(src, "seek"):
         src.seek(0)
     st_total, st_missing = _xlsx_state(zipfile.ZipFile(src), text)
-    return len(frags), missing, residue, match(ordered_strs, visible, True)[1], st_total, st_missing
+    if hasattr(src, "seek"):
+        src.seek(0)
+    img = _check_office_images(zipfile.ZipFile(src), "xlsx", text, md_dir)
+    return (len(frags), missing, residue, match(ordered_strs, visible, True)[1],
+            st_total, st_missing, img[0], img[1], img[2])
 
 
 
@@ -941,7 +1356,7 @@ def check_one(src: Path, md: Path, revision_scan=None, pdf_reader=None):
         if pdf_reader is None:
             pdf_reader = _pdf_reader(src)   # MD より先にパスワードで止める（古いMDを通さない）
         text = md.read_text(encoding="utf-8")
-        r, n_notes = check_pdf(src, text, pdf_reader)
+        r, n_notes = check_pdf(src, text, pdf_reader, md.parent)
         total = r.pop("fragments")
         return {"file": src.name, "kind": kind, "fragments": total,
                 "matched": total - r["missing"], "missing": r["missing"],
@@ -952,6 +1367,8 @@ def check_one(src: Path, md: Path, revision_scan=None, pdf_reader=None):
                 "label_misplaced": 0, "track_revisions_setting": None,
                 "source_hash_ok": _hash_ok(src, text), "embedded_workbooks": 0,
                 "state_checks": 0, "state_missing": 0, "state_missing_samples": [],
+                "image_checks": r["image_checks"], "image_missing": r["image_missing"],
+                "image_missing_samples": r["image_missing_samples"], "image_info": r["image_info"],
                 "pdf_format": r["pdf_format"], "_numbered": []}
     if kind == "docx":
         if revision_scan is None:
@@ -973,18 +1390,23 @@ def check_one(src: Path, md: Path, revision_scan=None, pdf_reader=None):
         missing, _, residue = match(frags, visible, False)
         _, ordered_n, _ = match(body, visible, True)
         st_total, st_missing = _docx_state(src, text)
+        img_total, img_missing, img_info = _check_office_images(zipfile.ZipFile(src), kind, text, md.parent)
     elif kind == "xlsx":
-        total, missing, residue, ordered_n, st_total, st_missing = _check_xlsx_text(src, text)
+        (total, missing, residue, ordered_n, st_total, st_missing,
+         img_total, img_missing, img_info) = _check_xlsx_text(src, text, md.parent)
     elif kind == "pptx":
         frags = extract_pptx(src)
         total = len(frags)
         missing, _, residue = match(frags, visible, False)
         st_total, st_missing = _pptx_state(src, text)
+        img_total, img_missing, img_info = _check_office_images(zipfile.ZipFile(src), kind, text, md.parent)
     else:
         return None
-    e_total, e_missing, e_residue, e_st, e_stm, e_n = _check_embedded(zipfile.ZipFile(src), blocks, main_text=text)
+    (e_total, e_missing, e_residue, e_st, e_stm, e_n,
+     e_img, e_imm) = _check_embedded(zipfile.ZipFile(src), blocks, main_text=text, md_dir=md.parent)
     total += e_total; missing += e_missing; residue += e_residue
     st_total += e_st; st_missing += e_stm
+    img_total += e_img; img_missing += e_imm
     return {
         "file": src.name, "kind": kind, "fragments": total, "matched": total - len(missing),
         "missing": len(missing), "coverage_pct": round(100.0 * (total - len(missing)) / total, 2) if total else 100.0,
@@ -996,6 +1418,8 @@ def check_one(src: Path, md: Path, revision_scan=None, pdf_reader=None):
         "source_hash_ok": hash_ok, "embedded_workbooks": e_n,
         "state_checks": st_total, "state_missing": len(st_missing),
         "state_missing_samples": [x[:80] for x in st_missing[:10]],
+        "image_checks": img_total, "image_missing": len(img_missing),
+        "image_missing_samples": [x[:120] for x in img_missing[:10]], "image_info": img_info,
         "pdf_format": None, "_numbered": numbered,
     }
 
@@ -1265,6 +1689,7 @@ def main(argv=None, prog=None) -> int:
         r["pdf"] = pdf_check(e.path, md, numbered, args.pdf_timeout) if args.pdf else {"status": "not_requested"}
         results.append(r)
         if r["missing"] or r["residue_chars"] or r["label_misplaced"] or r.get("state_missing") \
+                or r.get("image_missing") \
                 or not r.get("source_hash_ok", True) or (r.get("pdf_format") or {}).get("aux_missing"):
             rc = 1
     # 列は空白区切り必須（固定幅だけだと6桁超の数字が隣列と連結して読める）。
@@ -1285,6 +1710,8 @@ def main(argv=None, prog=None) -> int:
             print(f"    対応付けられない文字（U+FFFD）: {r['pdf_format']['unmapped_in_md']}字")
         if r.get("state_missing"):
             print(f"    状態注記の欠け: {r['state_missing']}/{r['state_checks']}件 {r['state_missing_samples']}")
+        if r.get("image_missing"):
+            print(f"    画像の不備: {r['image_missing']}件（検査{r['image_checks']}） {r['image_missing_samples']}")
         if not r.get("source_hash_ok", True):
             print("    冒頭 sha256 が全長でない、または元ファイルと一致しない（古いMDの疑い）")
         if r["label_misplaced"]:
@@ -1300,6 +1727,7 @@ def main(argv=None, prog=None) -> int:
         print(f"画像 {len(pngs)}件は転記のため検証対象外: " + ", ".join(pngs))
     forge_tree.print_skipped(entries)
     print("pptxの読み順の正しさは検証できない。pdf の断片はページ単位の文字多重集合で、読み順・座標は保証しない。")
+    print("画像は配置・参照の件数と抽出実体・転記の有無だけを見る（画像内の文字と転記の正しさは対象外）。")
     print("採番ラベルは出所コメントの申告どおりの位置にあるものを余分字から除いている（採番の正しさは --pdf で確認）。")
     if not args.pdf:
         print("PDF照合は未実行（--pdf で実行。soffice と pdftotext が必要）。")

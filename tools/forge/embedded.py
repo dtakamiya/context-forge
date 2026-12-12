@@ -65,6 +65,9 @@ def rels(z, part: str) -> dict:
         tgt = rel.get("Target") or ""
         if rel.get("TargetMode") != "External":
             tgt = tgt[1:] if tgt.startswith("/") else posixpath.normpath(posixpath.join(d, tgt))
+            from urllib.parse import unquote
+            if tgt not in z.namelist() and unquote(tgt) in z.namelist():
+                tgt = unquote(tgt)      # OPC の URI 符号化（%20 等）
         out[rel.get("Id")] = ((rel.get("Type") or "").rsplit("/", 1)[-1], tgt)
     return out
 
@@ -202,14 +205,30 @@ MAX_EMBED_DEPTH = 3                 # 元資料=0。埋め込みの埋め込み�
 MAX_EMBED_PART_BYTES = 32 * 1024 * 1024
 MAX_EMBED_UNCOMPRESSED = 256 * 1024 * 1024
 MAX_EMBED_ENTRIES = 10000
-_state = {"depth": 0, "chain": [], "emitted": set()}
+_state = {"depth": 0, "chain": [], "emitted": set(), "media_dir": None, "rel_prefix": "",
+          "image_books": []}
 _convertible = {}   # ブックの sha256 -> xlsx 変換できたか（喪失計数が展開結果と食い違わないため）
 
 
-def begin_top():
-    """最上位の変換の開始時に呼ぶ（埋め込み展開の途中では何もしない）。"""
+def begin_top(media_dir=None, rel_prefix: str = ""):
+    """最上位の変換の開始時に呼ぶ（埋め込み展開の途中では何もしない）。
+
+    media_dir / rel_prefix は画像抽出先。埋め込みブック内の画像は
+    `<media_dir>/embedded-<ブックのsha256先頭16>/` へ抽出する（同じブックが
+    複数箇所にあっても同じ置き場で、転記は1つで済む）。
+    """
     if _state["depth"] == 0:
-        _state["chain"], _state["emitted"] = [], set()
+        _state.update(chain=[], emitted=set(), media_dir=media_dir,
+                      rel_prefix=rel_prefix, image_books=[])
+
+
+def depth() -> int:
+    return _state["depth"]
+
+
+def image_books() -> list:
+    """展開した埋め込みブックの画像レジストリ [{part, depth, digest, registry}]。"""
+    return list(_state["image_books"])
 
 
 def _zip_key(z):
@@ -254,7 +273,20 @@ def _convert_book(data: bytes, part: str) -> str:
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d) / re.sub(r"[^\w.\- ]", "_", name)
         tmp.write_bytes(data)
-        return xlsx_md.convert(tmp, rel=part)
+        digest = hashlib.sha256(data).hexdigest()
+        saved = (_state["media_dir"], _state["rel_prefix"])
+        if saved[0] is not None:
+            _state["media_dir"] = saved[0] / f"embedded-{digest[:16]}"
+            _state["rel_prefix"] = saved[1] + f"embedded-{digest[:16]}/"
+        try:
+            text, stats = xlsx_md.convert_with_stats(
+                tmp, rel=part, media_dir=_state["media_dir"], rel_prefix=_state["rel_prefix"])
+        finally:
+            _state["media_dir"], _state["rel_prefix"] = saved
+        if digest not in [b["digest"] for b in _state["image_books"]]:
+            _state["image_books"].append({"part": part, "depth": _state["depth"],
+                                          "digest": digest, "registry": stats.registry})
+        return text
 
 
 def book_convertible(z, part: str) -> bool:
@@ -271,7 +303,8 @@ def book_convertible(z, part: str) -> bool:
     digest = hashlib.sha256(data).hexdigest()
     if digest not in _convertible:
         saved = dict(_state)
-        _state.update(depth=1, chain=[digest], emitted=set())
+        _state.update(depth=1, chain=[digest], emitted=set(), media_dir=None,
+                      rel_prefix="", image_books=[])   # 試し変換で画像を抽出しない
         try:
             _convert_book(data, part)
             _convertible[digest] = True

@@ -40,6 +40,9 @@ class PptxStats:
     lanes: int = 0
     slides: int = 0
     media: list = field(default_factory=list)
+    slide_sizes: dict = field(default_factory=dict)   # スライド番号 -> (幅, 高さ) EMU（優先順位表用）
+    hidden_slides: list = field(default_factory=list)
+    embedded_books: list = field(default_factory=list)
 
 
 def _center(b):
@@ -310,9 +313,11 @@ def convert(path: Path, image_dir: Path = None, media_dir: Path = None, rel: str
 def convert_with_stats(path: Path, image_dir: Path = None, media_dir: Path = None, rel: str = None):
     """media_dir を渡すと p:pic のメディアを抽出し、MD からは media_dir の名前を前置した相対パスで参照する
     （MD は media_dir の親ディレクトリに置かれる前提）。"""
-    embedded.begin_top()
+    embedded.begin_top(media_dir, _rel_prefix(media_dir))
     slides = m.load(path)
-    stats = PptxStats(slides=len(slides))
+    stats = PptxStats(slides=len(slides),
+                      slide_sizes={sl.index: sl.size for sl in slides},
+                      hidden_slides=[sl.index for sl in slides if sl.hidden])
     stats.media = media.collect(path, slides, media_dir, _rel_prefix(media_dir))
     out = front_matter(path, "pptx", rel)
     out.append(note("読み順は図形の位置からの近似（方式は DESIGN.md / pptx_md.py 冒頭）。矢印の接続関係は接続情報(stCxn/endCxn)による事実。"
@@ -351,6 +356,7 @@ def convert_with_stats(path: Path, image_dir: Path = None, media_dir: Path = Non
         out += [struct_heading("コメント"),
                 note(f"pptx コメント {n_cm}件（パーツ: {', '.join(cm_parts)}）。"
                      "件数だけ記録し、本文・作者・アンカーは未転記（喪失レポートに数える）"), ""]
+    stats.embedded_books = embedded.image_books()
     out += _media_section(stats.media, path.name, z)
     return "\n".join(out).rstrip() + "\n", stats
 

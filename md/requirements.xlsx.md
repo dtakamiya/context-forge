@@ -1,4 +1,4 @@
-<!-- forge-md 1.4 | source: requirements.xlsx | type: xlsx | sha256: e96e7651f9cf64b54142679c93c1b9dc7876e9e5a9213d0d6501cc6de09248d6 -->
+<!-- forge-md 1.5 | source: requirements.xlsx | type: xlsx | sha256: e96e7651f9cf64b54142679c93c1b9dc7876e9e5a9213d0d6501cc6de09248d6 -->
 > 【変換器】このファイルは元資料の忠実な文字起こしである。要約・言い換え・補完はしていない。原文以外の可視文言は『> 【変換器】』行と『〔…〕』見出しだけ。出所は <!-- src: --> コメント。
 > 【変換器】文書プロパティ（docProps。本文ではなく、ファイルに保存されたメタデータ。本文中の版表示と食い違うことがあり、どちらが正しいかは判定しない）: creator=openpyxl; created=2026-12-11T12:51:04+00:00Z; modified=2026-12-11T12:51:04+00:00Z; Application=Microsoft Excel; AppVersion=3.1
 

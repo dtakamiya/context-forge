@@ -14,7 +14,7 @@ from typing import Dict, Optional
 
 from lxml import etree
 
-from . import embedded, pptx_media, xlsx_xml
+from . import embedded, office_media, pptx_media, xlsx_xml
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 A = "http://schemas.openxmlformats.org/drawingml/2006/main"
@@ -122,6 +122,68 @@ def _media(z, prefix: str) -> int:
     return sum(1 for n in z.namelist() if n.startswith(prefix) and not n.endswith("/"))
 
 
+def _image_items(registry, scope: str) -> dict:
+    """docx / xlsx 共通の画像項目。数え方の正本は office_media.py 冒頭の範囲の線引き。"""
+    ms = office_media.summary(registry)
+    targets = [e for e in registry.entries if e.is_target]
+    svgs = [e for e in targets if e.svg_text_total is not None or e.svg_parse_error]
+    return {
+        "image_transcripts": _item(
+            ms["untranscribed"],
+            "転記ファイル（<抽出先>/<sha256先頭16>.transcript.md）が無い転記対象画像"
+            "（一意バイト列）の数。" + scope +
+            "placements は配置数（種類別内訳あり）、unique_media は転記対象の一意バイト列、"
+            "unchecked は出力先未指定で未確認。a14:imgLayer・OLE代替表示・外部リンク・参照切れは"
+            "母数に入れず別項目/内訳に数える。転記の順序の材料は _image-priority.md / .json", **ms),
+        "svg_text_elements": _item(
+            sum(e.svg_text_nonempty or 0 for e in svgs),
+            "転記対象 SVG（一意バイト列）内の空でない <text> 要素の総数。本文は正本に抽出していない"
+            "（pptx と同じ理由）。<text> の無い SVG も文字が無い証明ではない",
+            svg_media=len(svgs), parse_failures=sum(1 for e in svgs if e.svg_parse_error)),
+        "image_layer_references": _item(
+            ms["img_layer_references"],
+            "a:blip 拡張 a14:imgLayer の参照数（記録のみで、抽出・転記の対象にしていない）"),
+        "image_references_unresolved": _item(
+            ms["missing_part_references"] + ms["unresolved_rel_references"] + ms["unreferenced_pictures"],
+            "絵を特定できない画像参照/配置の数: 参照先パーツが無い参照＋rels に無い rId の参照＋"
+            "表示用参照そのものが無い配置（配置ごとに1つ）",
+            missing_part_references=ms["missing_part_references"],
+            unresolved_rel_references=ms["unresolved_rel_references"],
+            unreferenced_pictures=ms["unreferenced_pictures"],
+            external_links=ms["external_links"]),
+        "images_not_decodable": _item(
+            ms["undecodable"],
+            "抽出はしたがそのままでは画素へ復号できない転記対象画像（一意バイト列）の数"
+            "（EMF/WMF・HD Photo・壊れた画像等。Pillow のヘッダー判定。転記には Office 等での"
+            "描画が別に要る。理由はMDの画像一覧）",
+            reasons=dict(Counter(e.undecodable.split("（")[0] for e in targets if e.undecodable))),
+        "ole_preview_images": _item(
+            ms["ole_preview_placements"],
+            "OLE の代替表示プレビュー配置の数（存在・パーツ・大きさはMDに記録するが、抽出・転記の"
+            "対象にしていない。任意 OLE の見た目はここにしか無いことがある）"),
+        "image_references_out_of_scope": _item(
+            ms["out_of_scope_references"],
+            "テーマ・スタイル・glossary 等の書式定義や文書部品の中の画像参照"
+            "（a:blip / v:imagedata の粗い数。配置として抽出していない）",
+            parts=[{"part": p_, "references": n} for p_, n in registry.out_of_scope]),
+    }
+
+
+def _embedded_image_item(stats) -> dict:
+    books = getattr(stats, "embedded_books", []) or []
+    if not books:
+        return {}
+    sums = [office_media.summary(b["registry"]) for b in books]
+    return {"embedded_book_image_transcripts": _item(
+        sum(x["untranscribed"] for x in sums),
+        "展開した埋め込みブック内の未転記画像（一意バイト列、ブックごと）の合計。"
+        "抽出先は <メディア置き場>/embedded-<ブックのsha256先頭16>/ で、優先順位表にも出る。"
+        "未展開のブック・任意 OLE の中身の画像は数えていない",
+        books=[{"part": b["part"], "depth": b["depth"], "placements": x["placements"],
+                "unique_media": x["unique_media"], "untranscribed": x["untranscribed"],
+                "unchecked": x["unchecked"]} for b, x in zip(books, sums)])}
+
+
 # ------------------------------------------------------------------ docx
 def _fields_without_result(roots) -> Counter:
     """結果テキストの無いフィールドを命令の種類別に数える。"""
@@ -166,9 +228,14 @@ def docx(path: Path, stats) -> Dict[str, dict]:
                                  "常に0（tools/docx_revisions.py）。track_revisions_setting は"
                                  "settings.xml の記録設定が ON か（ON だけでは止めない）",
                                  track_revisions_setting=bool(getattr(stats, "track_revisions", False))),
-        "images": _item(_count(roots, f"{{{A}}}blip") + _count(roots, f"{{{V}}}imagedata"),
-                        "本文・ヘッダ/フッタ・脚注・コメント内の a:blip と v:imagedata の数（画像内の文字は出力されない。"
-                        "代替テキストも現状は出していない）"),
+        "images": _item(office_media.summary(stats.registry)["placements"] if stats.registry else 0,
+                        "画像配置の数（本文・表・テキストボックス・ヘッダー/フッター・脚注・コメント・背景・"
+                        "グラフ/SmartArt/描画パーツ。mc:Fallback のコピーは除く）。抽出と転記対応は "
+                        "image_transcripts、画像内の文字自体は正本に無い"),
+        **(_image_items(stats.registry,
+                        "対象は pic・図形/線の塗り・VML画像・文書背景・グラフ/SmartArt/描画パーツ内の参照。")
+           if stats.registry else {}),
+        **_embedded_image_item(stats),
         "media_files": _item(_media(z, "word/media/"), "word/media/ 配下のファイル数"),
         **_embedded_items(z, "word/", uris),
         "ole_objects": _ole_item(z, _ole_parts(z, story, f"{{{O}}}OLEObject", f"{{{embedded.R}}}id"),
@@ -266,6 +333,11 @@ def _pptx_stats_items(stats) -> Dict[str, dict]:
         missing_part_references=ms["missing_part_references"],
         unresolved_rel_references=ms["unresolved_rel_references"],
         unreferenced_pictures=ms["unreferenced_pictures"])
+    out["images_not_decodable"] = _item(
+        ms.get("undecodable", 0),
+        "抽出はしたがそのままでは画素へ復号できない表示用画像（一意バイト列）の数"
+        "（EMF/WMF・HD Photo・壊れた画像等。Pillow のヘッダー判定）")
+    out.update(_embedded_image_item(stats))
     return out
 
 
@@ -292,6 +364,19 @@ def pptx(path: Path, stats=None) -> Dict[str, dict]:
     pics = _no_fb([e for sl in slides for e in sl.iter(f"{{{P}}}pic")])
     ole_pics = sum(1 for e in pics if any(a.tag == f"{{{P}}}oleObj" for a in e.iterancestors()))
     placements = pptx_media.summary(stats.media)["pictures"] if stats is not None else None
+    # スライド上の p:pic 以外（図形/線の塗り・背景・マスタ/レイアウト・ノート・テーマ・
+    # グラフ/SmartArt）は既存の転記対象に入れていない。黙って落とさず参照数を残す
+    out_scope = sum(1 for sl in slides for e in _no_fb(list(sl.iter(f"{{{A}}}blip")))
+                    if not any(a.tag == f"{{{P}}}pic" for a in e.iterancestors()))
+    out_parts = []
+    for n in sorted(names):
+        if re.match(r"ppt/(slideMasters|slideLayouts|notesSlides|notesMasters|handoutMasters|theme|charts|diagrams|drawings|comments)/[^/]+\.xml$", n):
+            try:
+                c = office_media.count_references(etree.fromstring(z.read(n)))
+            except Exception:
+                continue
+            if c:
+                out_parts.append({"part": n, "references": c}); out_scope += c
     return {
         "images": _item(len(pics), "スライド XML 上の p:pic の数（mc:Fallback 除く。画像内の文字は出力されない）。"
                         "image_transcripts.pictures は図形配置として歩いた数で、差"
@@ -300,6 +385,12 @@ def pptx(path: Path, stats=None) -> Dict[str, dict]:
                         ole_preview_pictures=ole_pics, picture_placements=placements,
                         difference_from_picture_placements=None if placements is None else len(pics) - placements),
         "media_files": _item(_media(z, "ppt/media/"), "ppt/media/ 配下のファイル数"),
+        "image_references_out_of_scope": _item(
+            out_scope,
+            "転記対象（スライド上の p:pic）以外の画像参照の粗い数: スライドの図形/線の塗り・背景等"
+            "（p:pic の外の a:blip）＋マスタ/レイアウト・ノート・テーマ・グラフ/SmartArt パーツ内の"
+            "a:blip / v:imagedata。メディア自体はMD画像一覧の末尾に列挙するが抽出していない",
+            parts=out_parts),
         "connectors_unconnected": _item(none, "p:cxnSp のうち stCxn も endCxn も無いもの（接続先が不明）"),
         "connectors_half_connected": _item(half, "p:cxnSp のうち片端だけ接続のもの"),
         "connectors_connected": _item(both, "参考: 両端接続の p:cxnSp（喪失ではない）"),
@@ -340,7 +431,7 @@ def _other_font(book, cell_el) -> bool:
 
 
 # ------------------------------------------------------------------ xlsx
-def xlsx(path: Path) -> Dict[str, dict]:
+def xlsx(path: Path, stats=None) -> Dict[str, dict]:
     z = zipfile.ZipFile(path)
     names = z.namelist()
     book = xlsx_xml.BookXml(path)
@@ -360,7 +451,17 @@ def xlsx(path: Path) -> Dict[str, dict]:
         "{http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments}threadedComment")))
         for n in names if re.match(r"xl/threadedComments/.*\.xml$", n))
     return {
-        "images": _item(_count(drawings, f"{{{XDR}}}pic"), "描画パーツ上の xdr:pic の数（画像は出力されない）"),
+        "images": _item(office_media.summary(stats.registry)["placements"]
+                        if stats is not None and stats.registry else _count(drawings, f"{{{XDR}}}pic"),
+                        "画像配置の数（描画 pic・図形/線の塗り・シート背景・ヘッダー/フッターやコメントの"
+                        "VML・セル内画像・グラフ/描画パーツ。mc:Fallback のコピーは除く。"
+                        "変換統計が無い単独呼び出しでは描画パーツ上の xdr:pic 数だけ）。"
+                        "抽出と転記対応は image_transcripts、画像内の文字自体は正本に無い"),
+        **(_image_items(stats.registry,
+                        "対象は描画 pic・図形/線の塗り・シート背景・VML画像・セル内画像（richData、"
+                        "セル対応は未解析）・グラフ/描画パーツ内の参照。")
+           if stats is not None and stats.registry else {}),
+        **(_embedded_image_item(stats) if stats is not None else {}),
         "media_files": _item(_media(z, "xl/media/"), "xl/media/ 配下のファイル数"),
         **_embedded_items(z, "xl/", _graphic_uris(drawings)),
         "drawing_text_shapes": _item(0, "未出力の描画図形文字。output は文字入り図形 xdr:sp / xdr:cxnSp の数で、"
@@ -494,7 +595,7 @@ def report(path: Path, stats=None) -> Optional[Dict[str, dict]]:
     if ext == ".pptx":
         return pptx(path, stats)
     if ext == ".xlsx":
-        return xlsx(path)
+        return xlsx(path, stats)
     if ext == ".pdf":
         return pdf(stats)
     if ext == ".png":

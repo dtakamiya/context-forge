@@ -372,6 +372,9 @@ def _rels(z, part):
         tgt = rel.get("Target")
         if rel.get("TargetMode") != "External":
             tgt = posixpath.normpath(posixpath.join(d, tgt)) if not tgt.startswith("/") else tgt[1:]
+            from urllib.parse import unquote
+            if tgt not in z.namelist() and unquote(tgt) in z.namelist():
+                tgt = unquote(tgt)      # OPC の URI 符号化（%20 等）
         out[rel.get("Id")] = (rel.get("Type").rsplit("/", 1)[-1], tgt)
     return out
 

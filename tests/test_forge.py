@@ -579,7 +579,7 @@ def test_source_scan_skips_hidden_appledouble_files():
             sys.argv = argv
         names = sorted(p.name for p in outd.iterdir() if p.suffix == ".md")
     assert rc == 0 and [r["file"] for r in res] == [NUM_DOCX.name]
-    assert names == [NUM_DOCX.name + ".md"]
+    assert names == ["_image-priority.md", NUM_DOCX.name + ".md"]
 
 
 # ---------------------------------------------------------------- 喪失レポート
@@ -1134,7 +1134,8 @@ def test_cli_case_collision_slide_stem_and_fail_fast():
         if len(list(src.iterdir())) == 2:   # 大文字小文字を区別しないFSでは同居できない
             assert forge_md.main(["--src", str(src), "--out", str(out)]) == 1
             rep = json.loads((out / "_convert-report.json").read_text(encoding="utf-8"))
-            assert {f["file"] for f in rep["failed"]} == {"A.docx", "a.docx"} and not list(out.glob("*.md"))
+            assert {f["file"] for f in rep["failed"]} == {"A.docx", "a.docx"}
+            assert [q.name for q in out.glob("*.md")] == ["_image-priority.md"]   # 資料のMDは無い
     with tempfile.TemporaryDirectory() as d:
         src, out = Path(d) / "src", Path(d) / "out"
         src.mkdir()
@@ -2258,6 +2259,680 @@ def test_guide_candidates_caps_and_verify_integration():
         assert pptx_guide.verify(written, can)["ok"]
         bad = written.replace(f"図形id={sid}]", "図形id=99999]")   # 候補があっても素通ししない
         assert not pptx_guide.verify(bad, can)["ok"]
+
+
+
+
+
+# ---------------------------------------------------------------- 画像の段（合成XML）
+_IMG_NS = (
+    'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+    'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" '
+    'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+    'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" '
+    'xmlns:v="urn:schemas-microsoft-com:vml" '
+    'xmlns:o="urn:schemas-microsoft-com:office:office" '
+    'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+    'xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" '
+    'xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" '
+    'xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" '
+    'xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"')
+
+
+def _png_bytes(w=80, h=50, kind="plain", seed=0):
+    import io
+    from PIL import Image, ImageDraw
+    if kind == "photo":
+        im = Image.new("RGB", (w, h))
+        px = im.load()
+        for y in range(h):
+            for x in range(w):
+                px[x, y] = ((x * 37 + y * 17 + seed) % 256,
+                            (x * 13 + y * 41) % 256, (x * 71 + y * 7) % 256)
+    else:
+        im = Image.new("RGB", (w, h), "white" if kind != "solid" else (30, 90, 160))
+        d = ImageDraw.Draw(im)
+        if kind == "screen":       # 文字行らしい細い黒棒と枠（OCR ではなく分布の材料）
+            d.rectangle((5, 5, w - 6, h - 6), outline="black", width=2)
+            for y in range(25, h - 15, 18):
+                for x in range(20, w - 45, 55):
+                    d.rectangle((x, y, x + 38, y + 5), fill="black")
+        elif kind == "plain":
+            d.rectangle((4 + seed % 7, 4, w - 5, h - 5), fill=(40 + seed % 100, 100, 170))
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def _rels_xml(*rows):
+    body = ""
+    for row in rows:
+        rid, typ, target = row[:3]
+        mode = ' TargetMode="External"' if len(row) > 3 and row[3] else ""
+        body += (f'<Relationship Id="{rid}" Type="http://schemas.openxmlformats.org/'
+                 f'officeDocument/2006/relationships/{typ}" Target="{target}"{mode}/>')
+    return ('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/'
+            f'relationships">{body}</Relationships>')
+
+
+def _pic_el(rid="rPic", sid=1, alt="", title="", size=(2, 1), extra="", crop="",
+            hidden=False, link=None, prefix="pic"):
+    attrs = (f' r:embed="{rid}"' if rid else "") + (f' r:link="{link}"' if link else "")
+    cnv = (f'id="{sid}" name="架空画像{sid}"'
+           + (f' descr="{alt}"' if alt else "") + (f' title="{title}"' if title else "")
+           + (' hidden="1"' if hidden else ""))
+    xfrm = (f'<a:xfrm><a:off x="0" y="0"/><a:ext cx="{int(size[0] * 914400)}" '
+            f'cy="{int(size[1] * 914400)}"/></a:xfrm>' if size else "")
+    return (f'<{prefix}:pic><{prefix}:nvPicPr><{prefix}:cNvPr {cnv}/>'
+            f'<{prefix}:cNvPicPr/></{prefix}:nvPicPr>'
+            f'<{prefix}:blipFill><a:blip{attrs}>{extra}</a:blip>{crop}</{prefix}:blipFill>'
+            f'<{prefix}:spPr>{xfrm}</{prefix}:spPr></{prefix}:pic>')
+
+
+def _docx_drawing(inner, docpr=""):
+    return (f'<w:drawing><wp:inline>{docpr}<a:graphic><a:graphicData>{inner}'
+            '</a:graphicData></a:graphic></wp:inline></w:drawing>')
+
+
+def _para(body, text=""):
+    return f'<w:p>{f"<w:r><w:t>{text}</w:t></w:r>" if text else ""}<w:r>{body}</w:r></w:p>'
+
+
+def _synthetic_image_docx(path):
+    svg = (b'<svg xmlns="http://www.w3.org/2000/svg"><text>hidden-word</text>'
+           b'<text> </text></svg>')
+    extra_svg = ('<a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}">'
+                 '<asvg:svgBlip r:embed="rSvg"/></a:ext>'
+                 '<a:ext uri="{28A0092B-C50C-407E-A947-70E740481C1C}">'
+                 '<a14:imgProps><a14:imgLayer r:embed="rLayer"/></a14:imgProps>'
+                 '</a:ext></a:extLst>')
+    shape = ('<wps:wsp><wps:cNvSpPr/><wps:spPr>'
+             '<a:xfrm><a:off x="0" y="0"/><a:ext cx="2743200" cy="914400"/></a:xfrm>'
+             '<a:blipFill><a:blip r:embed="rFill"/></a:blipFill>'
+             '<a:ln><a:blipFill><a:blip r:embed="rLine"/></a:blipFill></a:ln>'
+             '</wps:spPr></wps:wsp>')
+    group = ('<wpg:wgp><wpg:cNvGrpSpPr/><wpg:grpSpPr><a:xfrm>'
+             '<a:off x="0" y="0"/><a:ext cx="1828800" cy="914400"/>'
+             '<a:chOff x="0" y="0"/><a:chExt cx="3657600" cy="1828800"/></a:xfrm>'
+             '</wpg:grpSpPr>' + _pic_el("rGroup", 8, size=(4, 2)) + '</wpg:wgp>')
+    textbox = ('<wps:wsp><wps:txbx><w:txbxContent>'
+               + _para(_docx_drawing(_pic_el("rBox", 9)), "架空テキストボックス")
+               + '</w:txbxContent></wps:txbx></wps:wsp>')
+    fallback = ('<mc:AlternateContent><mc:Choice Requires="wps">'
+                + _docx_drawing(_pic_el("rChoice", 10))
+                + '</mc:Choice><mc:Fallback><w:pict><v:shape id="fb1">'
+                  '<v:imagedata r:id="rFallback"/></v:shape></w:pict>'
+                  '</mc:Fallback></mc:AlternateContent>')
+    ole = ('<w:object><v:shape id="_x0000_i1025" style="width:72pt;height:36pt">'
+           '<v:imagedata r:id="rOlePreview"/></v:shape>'
+           '<o:OLEObject Type="Embed" ProgID="Fictional.Object" r:id="rOle"/></w:object>')
+    body = "".join([
+        _para(_docx_drawing(_pic_el(
+            "rScreen", 1, alt="申請画面の代替", title="架空画面", size=(6, 4),
+            crop='<a:srcRect l="10000" t="5000"/>')), "架空の本文"),
+        _para(_docx_drawing(_pic_el("rScreenCopy", 2, size=(1, 1)))),
+        '<w:tbl><w:tr><w:tc>'
+        + _para(_docx_drawing(_pic_el("rTable", 3)), "架空セル")
+        + '</w:tc></w:tr></w:tbl>',
+        _para(_docx_drawing(textbox)),
+        _para(_docx_drawing(shape)),
+        _para(_docx_drawing(group)),
+        _para(_docx_drawing(_pic_el("rRaster", 11, size=(3, 2), extra=extra_svg))),
+        _para(_docx_drawing(_pic_el("rBroken", 12, size=(5, 3)))),
+        _para(_docx_drawing(_pic_el("rHidden", 13, hidden=True))),
+        _para(_docx_drawing(_pic_el(None, 14, link="rExternal"))),
+        _para(_docx_drawing(_pic_el("rMissing", 15))),
+        _para(_docx_drawing(_pic_el("rNoRel", 16))),
+        _para(_docx_drawing(_pic_el(None, 17))),
+        _para('<w:pict><v:shape id="vml1" alt="VML代替" style="width:2in;height:1in">'
+              '<v:imagedata r:id="rVml"/></v:shape></w:pict>'),
+        _para('<w:pict><v:rect id="vml2" style="width:1in;height:1in">'
+              '<v:fill r:id="rVmlFill"/></v:rect></w:pict>'),
+        _para(fallback), _para(ole),
+        '<w:p><w:r><w:t>コメント参照</w:t></w:r>'
+        '<w:r><w:commentReference w:id="7"/></w:r></w:p>',
+        '<w:sectPr><w:pgSz w="12240" h="15840"/></w:sectPr>'])
+    document = (f'<w:document {_IMG_NS}><w:background><v:background>'
+                '<v:fill r:id="rBackground"/></v:background></w:background>'
+                f'<w:body>{body}</w:body></w:document>')
+    rels = _rels_xml(
+        ("rBackground", "image", "media/background.png"),
+        ("rScreen", "image", "media/screen.png"),
+        ("rScreenCopy", "image", "media/screen-copy.png"),
+        ("rTable", "image", "media/table.png"), ("rBox", "image", "media/box.png"),
+        ("rFill", "image", "media/fill.png"), ("rLine", "image", "media/line.png"),
+        ("rGroup", "image", "media/group.png"),
+        ("rRaster", "image", "media/raster.png"), ("rSvg", "image", "media/diagram.svg"),
+        ("rLayer", "image", "media/layer.wdp"),
+        ("rBroken", "image", "media/broken.emf"),
+        ("rHidden", "image", "media/hidden.png"),
+        ("rExternal", "image", "https://example.invalid/logo.png", True),
+        ("rMissing", "image", "media/missing.png"),
+        ("rVml", "image", "media/vml.png"), ("rVmlFill", "image", "media/vml-fill.png"),
+        ("rChoice", "image", "media/choice.png"),
+        ("rFallback", "image", "media/fallback.png"),
+        ("rOlePreview", "image", "media/ole-preview.png"),
+        ("rOle", "oleObject", "embeddings/oleObject1.bin"))
+    screen = _png_bytes(800, 500, "screen")
+    media = {f"word/media/{name}.png": _png_bytes(70 + i, 45 + i, seed=i * 9)
+             for i, name in enumerate(("background", "table", "box", "fill", "line",
+                                       "group", "raster", "hidden", "vml", "vml-fill",
+                                       "choice", "fallback", "ole-preview", "header",
+                                       "footer", "footnote", "comment", "chart",
+                                       "theme", "glossary"), 1)}
+    media.update({"word/media/screen.png": screen, "word/media/screen-copy.png": screen,
+                  "word/media/diagram.svg": svg, "word/media/layer.wdp": b"fictional-layer",
+                  "word/media/broken.emf": b"fictional-broken-emf"})
+    def story(root, inner):
+        return f'<{root} {_IMG_NS}>{inner}</{root}>'
+    chart = _CHART.replace(
+        "</c:chartSpace>",
+        '<c:spPr><a:blipFill><a:blip xmlns:r="http://schemas.openxmlformats.org/'
+        'officeDocument/2006/relationships" r:embed="rChart"/></a:blipFill></c:spPr>'
+        "</c:chartSpace>")
+    extra = {
+        "word/_rels/document.xml.rels": rels, **media,
+        "word/embeddings/oleObject1.bin": b"fictional-cfb",
+        "word/header1.xml": story("w:hdr", _para(_docx_drawing(
+            _pic_el("rHeader", 20, size=(1, .4))), "架空ヘッダー")),
+        "word/_rels/header1.xml.rels": _rels_xml(("rHeader", "image", "media/header.png")),
+        "word/footer1.xml": story("w:ftr", _para(
+            '<w:pict><v:shape id="foot1" style="width:72pt;height:18pt">'
+            '<v:imagedata r:id="rFooter"/></v:shape></w:pict>', "架空フッター")),
+        "word/_rels/footer1.xml.rels": _rels_xml(("rFooter", "image", "media/footer.png")),
+        "word/footnotes.xml": story("w:footnotes",
+            '<w:footnote w:id="1">' + _para(_docx_drawing(_pic_el("rFoot", 21)),
+                                             "架空脚注") + '</w:footnote>'),
+        "word/_rels/footnotes.xml.rels": _rels_xml(
+            ("rFoot", "image", "media/footnote.png")),
+        "word/comments.xml": story("w:comments",
+            '<w:comment w:id="7" w:author="架空担当" w:date="2026-12-12T00:00:00Z">'
+            + _para(_docx_drawing(_pic_el("rComment", 22)), "架空コメント")
+            + '</w:comment>'),
+        "word/_rels/comments.xml.rels": _rels_xml(
+            ("rComment", "image", "media/comment.png")),
+        "word/charts/chart1.xml": chart,
+        "word/charts/_rels/chart1.xml.rels": _rels_xml(
+            ("rChart", "image", "../media/chart.png")),
+        "word/theme/theme1.xml": f'<a:theme {_IMG_NS}><a:blip r:embed="rTheme"/></a:theme>',
+        "word/theme/_rels/theme1.xml.rels": _rels_xml(
+            ("rTheme", "image", "../media/theme.png")),
+        "word/glossary/document.xml": story(
+            "w:document", "<w:body>" + _para(_docx_drawing(_pic_el("rGlossary", 23)))
+            + "</w:body>"),
+        "word/glossary/_rels/document.xml.rels": _rels_xml(
+            ("rGlossary", "image", "../media/glossary.png")),
+    }
+    _make_docx(path, document, extra)
+    return path
+
+
+def test_docx_images_all_scopes_extraction_loss_and_verify():
+    from forge import loss
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d); src = _synthetic_image_docx(d / "images.docx")
+        out = d / "out"; media = out / "media" / src.name
+        md, stats = docx_md.convert_with_stats(src, media_dir=media)
+        for text in ("文書背景（w:background）", "代替テキスト=申請画面の代替",
+                     "題名=架空画面", "切り抜きあり", "表1", "内のテキストボックス",
+                     "図形塗りの画像", "線の塗りの画像", "配置サイズ=2.00x1.00インチ",
+                     "SVG内<text>要素=2（うち空でない1", "a14:imgLayer",
+                     "画像として判定できない", "非表示図形", "外部リンク画像=",
+                     "メディアが見つからない", "参照先が解決できない",
+                     "表示用メディア参照が無い", "VML画像", "VML図形塗りの画像",
+                     "OLE代替表示プレビュー", "word/header1.xml", "word/footer1.xml",
+                     "word/footnotes.xml", "コメントid=7 内", "word/charts/chart1.xml 内",
+                     "mc:Fallback 内の互換用コピー・プレビュー",
+                     "word/theme/theme1.xml 1件", "word/glossary/document.xml 1件"):
+            assert text in md, text
+        assert "hidden-word" not in md
+        screen = [e for e in stats.registry.entries if "word/media/screen.png" in e.parts][0]
+        assert screen.parts == ["word/media/screen.png", "word/media/screen-copy.png"]
+        assert len(screen.refs) == 2 and (media / f"{screen.sha16}.png").is_file()
+        assert not list(media.glob("*.wdp"))
+        rep = loss.report(src, stats)
+        assert rep["images"]["count"] == 24, rep["images"]
+        assert rep["image_references_unresolved"]["count"] == 3
+        assert rep["image_references_unresolved"]["external_links"] == 1
+        assert rep["images_not_decodable"]["count"] == 1
+        assert rep["ole_preview_images"]["count"] == 1
+        assert rep["image_references_out_of_scope"]["count"] == 2
+        assert rep["svg_text_elements"]["count"] == 1
+        out.mkdir(exist_ok=True); mdp = out / "images.docx.md"
+        mdp.write_text(md, encoding="utf-8")
+        r = vf.check_one(src, mdp)
+        assert r["missing"] == 0 and r["residue_chars"] == 0 and r["image_missing"] == 0, r
+        # 空の転記は済みにせず、本文を書いたら再変換で申告だけが変わる（正本へ取り込まない）
+        tr = media / f"{screen.sha16}.transcript.md"; tr.write_text("", encoding="utf-8")
+        assert "転記なし" in docx_md.convert(src, media_dir=media)
+        tr.write_text("架空の視覚転記だけの文\n", encoding="utf-8")
+        md2 = docx_md.convert(src, media_dir=media)
+        assert "転記あり=" in md2 and "架空の視覚転記だけの文" not in md2
+        mdp.write_text(md, encoding="utf-8")
+        assert vf.check_one(src, mdp)["image_missing"] > 0   # 古い申告を独立検査が捕らえる
+
+
+_XDR_NS = (
+    'xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" '
+    'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"')
+
+
+def _synthetic_image_xlsx(path):
+    import zipfile
+    from openpyxl import Workbook
+    base = path.with_name("base-" + path.name)
+    wb = Workbook(); ws = wb.active; ws.title = "架空台帳"; ws["A1"] = "架空値"
+    wb.save(base)
+    with zipfile.ZipFile(base) as z:
+        sheet = z.read("xl/worksheets/sheet1.xml").decode()
+        theme = z.read("xl/theme/theme1.xml").decode()
+    sheet = sheet.replace(
+        "<worksheet ", '<worksheet xmlns:r="http://schemas.openxmlformats.org/'
+        'officeDocument/2006/relationships" ', 1).replace(
+        "</worksheet>",
+        '<picture r:id="rBackground"/><drawing r:id="rDrawing"/>'
+        '<legacyDrawingHF r:id="rVmlHf"/><legacyDrawing r:id="rVml"/>'
+        '<oleObjects><oleObject progId="Fictional.Object" shapeId="1025" '
+        'r:id="rOle"/></oleObjects></worksheet>')
+    def marker(tag, col, row):
+        return (f"<xdr:{tag}><xdr:col>{col}</xdr:col><xdr:colOff>0</xdr:colOff>"
+                f"<xdr:row>{row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:{tag}>")
+    shape = ('<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="4" name="架空図形"/></xdr:nvSpPr>'
+             '<xdr:spPr><a:xfrm><a:off x="0" y="0"/>'
+             '<a:ext cx="2743200" cy="914400"/></a:xfrm>'
+             '<a:blipFill><a:blip r:embed="rFill"/></a:blipFill>'
+             '<a:ln><a:blipFill><a:blip r:embed="rLine"/></a:blipFill></a:ln>'
+             '</xdr:spPr></xdr:sp>')
+    drawing = (f"<xdr:wsDr {_XDR_NS}>"
+               f"<xdr:oneCellAnchor>{marker('from', 1, 1)}"
+               '<xdr:ext cx="5486400" cy="3657600"/>'
+               + _pic_el("rScreen", 2, alt="台帳画面の代替", size=None, prefix="xdr")
+               + "</xdr:oneCellAnchor>"
+               f"<xdr:twoCellAnchor>{marker('from', 3, 3)}{marker('to', 7, 11)}"
+               + _pic_el("rScreenCopy", 3, size=None, prefix="xdr")
+               + "</xdr:twoCellAnchor>"
+               f"<xdr:oneCellAnchor>{marker('from', 0, 14)}"
+               '<xdr:ext cx="2743200" cy="914400"/>' + shape + "</xdr:oneCellAnchor>"
+               "</xdr:wsDr>")
+    orphan = (f"<xdr:wsDr {_XDR_NS}><xdr:oneCellAnchor>{marker('from', 0, 0)}"
+              '<xdr:ext cx="914400" cy="914400"/>'
+              + _pic_el("rOrphan", 5, size=(1, 1), prefix="xdr")
+              + "</xdr:oneCellAnchor></xdr:wsDr>")
+    vml_ns = ('xmlns:v="urn:schemas-microsoft-com:vml" '
+              'xmlns:o="urn:schemas-microsoft-com:office:office" '
+              'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+              'xmlns:x="urn:schemas-microsoft-com:office:excel"')
+    vml_hf = (f"<xml {vml_ns}><v:shape id=\"_x0000_s2049\" "
+              'style="width:72pt;height:18pt"><v:imagedata r:id="rHeader"/>'
+              "</v:shape></xml>")
+    vml = (f"<xml {vml_ns}>"
+           '<v:shape id="_x0000_s1026" alt="コメント代替" style="width:1in;height:1in">'
+           '<v:imagedata r:id="rComment"/><x:ClientData>'
+           '<x:Anchor>1,0,1,0,2,0,3,0</x:Anchor></x:ClientData></v:shape>'
+           '<v:shape id="_x0000_s1025" style="width:2in;height:1in">'
+           '<v:imagedata r:id="rOlePreview"/><x:ClientData>'
+           '<x:Anchor>4,0,4,0,6,0,7,0</x:Anchor></x:ClientData></v:shape></xml>')
+    rich = ('<richValueRels xmlns="http://schemas.microsoft.com/office/spreadsheetml/'
+            '2022/richvaluerel" xmlns:r="http://schemas.openxmlformats.org/'
+            'officeDocument/2006/relationships"><rel r:id="rCell"/></richValueRels>')
+    chart = _CHART.replace(
+        "</c:chartSpace>",
+        '<c:spPr><a:blipFill><a:blip xmlns:r="http://schemas.openxmlformats.org/'
+        'officeDocument/2006/relationships" r:embed="rChart"/></a:blipFill></c:spPr>'
+        "</c:chartSpace>")
+    theme = theme.replace(
+        "</a:theme>",
+        '<a:blip xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/'
+        'relationships" r:embed="rTheme"/></a:theme>')
+    screen = _png_bytes(800, 500, "screen")
+    media = {f"xl/media/{name}.png": _png_bytes(60 + i, 40 + i, seed=i * 11)
+             for i, name in enumerate(("background", "fill", "line", "header",
+                                       "comment", "ole-preview", "cell", "orphan",
+                                       "chart", "theme"), 1)}
+    media.update({"xl/media/screen.png": screen, "xl/media/screen-copy.png": screen})
+    extra = {
+        **media, "xl/embeddings/oleObject1.bin": b"fictional-cfb",
+        "xl/worksheets/_rels/sheet1.xml.rels": _rels_xml(
+            ("rBackground", "image", "../media/background.png"),
+            ("rDrawing", "drawing", "../drawings/drawing1.xml"),
+            ("rVmlHf", "vmlDrawing", "../drawings/vmlDrawingHF1.vml"),
+            ("rVml", "vmlDrawing", "../drawings/vmlDrawing1.vml"),
+            ("rOle", "oleObject", "../embeddings/oleObject1.bin")),
+        "xl/drawings/drawing1.xml": drawing,
+        "xl/drawings/_rels/drawing1.xml.rels": _rels_xml(
+            ("rScreen", "image", "../media/screen.png"),
+            ("rScreenCopy", "image", "../media/screen-copy.png"),
+            ("rFill", "image", "../media/fill.png"),
+            ("rLine", "image", "../media/line.png")),
+        "xl/drawings/drawing2.xml": orphan,
+        "xl/drawings/_rels/drawing2.xml.rels": _rels_xml(
+            ("rOrphan", "image", "../media/orphan.png")),
+        "xl/drawings/vmlDrawingHF1.vml": vml_hf,
+        "xl/drawings/_rels/vmlDrawingHF1.vml.rels": _rels_xml(
+            ("rHeader", "image", "../media/header.png")),
+        "xl/drawings/vmlDrawing1.vml": vml,
+        "xl/drawings/_rels/vmlDrawing1.vml.rels": _rels_xml(
+            ("rComment", "image", "../media/comment.png"),
+            ("rOlePreview", "image", "../media/ole-preview.png")),
+        "xl/richData/richValueRel.xml": rich,
+        "xl/richData/_rels/richValueRel.xml.rels": _rels_xml(
+            ("rCell", "image", "../media/cell.png")),
+        "xl/charts/chart1.xml": chart,
+        "xl/charts/_rels/chart1.xml.rels": _rels_xml(
+            ("rChart", "image", "../media/chart.png")),
+        "xl/theme/_rels/theme1.xml.rels": _rels_xml(
+            ("rTheme", "image", "../media/theme.png")),
+    }
+    return _rezip(base, path, extra,
+                  {"xl/worksheets/sheet1.xml": sheet, "xl/theme/theme1.xml": theme})
+
+
+def test_xlsx_images_all_scopes_extraction_loss_and_verify():
+    from forge import loss
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d); src = _synthetic_image_xlsx(d / "images.xlsx")
+        out = d / "out"; media = out / "media" / src.name
+        md, stats = xlsx_md.convert_with_stats(src, media_dir=media)
+        for text in ("シート「架空台帳」の背景", "アンカー=B2", "代替テキスト=台帳画面の代替",
+                     "配置サイズ=6.00x4.00インチ", "アンカー=D4:H12",
+                     "twoCellAnchor で図形の ext が無い", "図形塗りの画像",
+                     "線の塗りの画像", "ヘッダー/フッター", "コメント代替",
+                     "OLE代替表示プレビュー", "アンカー=E5:G8",
+                     "セル内画像（richData。どのセルかは未解析）",
+                     "xl/drawings/drawing2.xml 内", "xl/charts/chart1.xml 内",
+                     "xl/theme/theme1.xml 1件"):
+            assert text in md, text
+        screen = [e for e in stats.registry.entries if "xl/media/screen.png" in e.parts][0]
+        assert len(screen.refs) == 2 and (media / f"{screen.sha16}.png").is_file()
+        rep = loss.report(src, stats)
+        assert rep["images"]["count"] == 11, rep["images"]
+        assert rep["ole_preview_images"]["count"] == 1
+        assert rep["image_references_out_of_scope"]["count"] == 1
+        assert rep["image_transcripts"]["placements_by_kind"]["cell_image"] == 1
+        out.mkdir(exist_ok=True); mdp = out / "images.xlsx.md"
+        mdp.write_text(md, encoding="utf-8")
+        r = vf.check_one(src, mdp)
+        assert r["missing"] == 0 and r["residue_chars"] == 0 and r["image_missing"] == 0, r
+
+
+def test_embedded_book_images_extracted_priority_loss_and_tamper():
+    import hashlib
+    from forge import image_priority, loss
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d); book = _synthetic_image_xlsx(d / "book.xlsx").read_bytes()
+        src = _rezip(SAMPLE / "flow-deck.pptx", d / "host.pptx",
+                     {"ppt/embeddings/book.xlsx": book,
+                      "ppt/embeddings/copy.xlsx": book})
+        out = d / "out"; media = out / "media" / src.name
+        md, stats = pptx_md.convert_with_stats(src, media_dir=media)
+        digest = hashlib.sha256(book).hexdigest()[:16]
+        assert f"embedded-{digest}/" in md
+        assert len(stats.embedded_books) == 1     # 同じブックは転記置き場を共有
+        assert list((media / f"embedded-{digest}").glob("*.png"))
+        rep = loss.report(src, stats)
+        assert rep["embedded_book_image_transcripts"]["count"] > 0
+        images, _un = image_priority.collect(src.name, ".pptx", stats, out, out, src)
+        embedded = [r for r in images if r.get("embedded_part")]
+        assert embedded and all(r["path"].startswith(f"media/{src.name}/embedded-")
+                                for r in embedded)
+        out.mkdir(exist_ok=True); mdp = out / "host.pptx.md"
+        mdp.write_text(md, encoding="utf-8")
+        r = vf.check_one(src, mdp)
+        assert r["missing"] == 0 and r["image_missing"] == 0, r
+        victim = next((media / f"embedded-{digest}").glob("*.png"))
+        victim.write_bytes(b"tampered")
+        assert vf.check_one(src, mdp)["image_missing"] > 0
+
+
+def _priority_docx(path):
+    paras = [_para(_docx_drawing(_pic_el("rScreen", 1, alt="架空画面", size=(6, 4))),
+                   "架空本文")]
+    paras += [_para(_docx_drawing(_pic_el("rLogo", 10 + i, size=(.8, .4))))
+              for i in range(5)]
+    paras += [_para(_docx_drawing(_pic_el("rSolid", 20, size=(6, 4)))),
+              _para(_docx_drawing(_pic_el("rPhoto", 21, size=(6, 4)))),
+              _para(_docx_drawing(_pic_el("rSvg", 22, size=(3, 2)))),
+              _para(_docx_drawing(_pic_el("rEmf", 23, size=(5, 3)))),
+              _para(_docx_drawing(_pic_el(None, 24, link="rExternal"))),
+              _para(_docx_drawing(_pic_el("rMissing", 25)))]
+    document = f'<w:document {_IMG_NS}><w:body>{"".join(paras)}</w:body></w:document>'
+    return _make_docx(path, document, {
+        "word/_rels/document.xml.rels": _rels_xml(
+            ("rScreen", "image", "media/screen.png"),
+            ("rLogo", "image", "media/logo.png"),
+            ("rSolid", "image", "media/solid.png"),
+            ("rPhoto", "image", "media/photo.png"),
+            ("rSvg", "image", "media/diagram.svg"),
+            ("rEmf", "image", "media/diagram.emf"),
+            ("rExternal", "image", "https://example.invalid/x.png", True),
+            ("rMissing", "image", "media/missing.png")),
+        "word/media/screen.png": _png_bytes(1000, 650, "screen"),
+        "word/media/logo.png": _png_bytes(160, 80, seed=3),
+        "word/media/solid.png": _png_bytes(800, 500, "solid"),
+        "word/media/photo.png": _png_bytes(800, 500, "photo"),
+        "word/media/diagram.svg": b'<svg xmlns="http://www.w3.org/2000/svg">'
+                                  b'<text>fictional</text></svg>',
+        "word/media/diagram.emf": b"fictional-emf",
+    }) or path
+
+
+def test_image_priority_materials_score_basis_and_hints():
+    import json
+    from forge import image_priority
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d); src = _priority_docx(d / "p.docx"); out = d / "out"
+        _md, stats = docx_md.convert_with_stats(src, media_dir=out / "media" / src.name)
+        images, unavailable = image_priority.collect(src.name, ".docx", stats, out, out, src)
+        image_priority.write(out, images, unavailable, 1)
+        data = json.loads((out / "_image-priority.json").read_text(encoding="utf-8"))
+        by_part = {r["parts"][0]: r for r in data["images"]}
+        screen = by_part["word/media/screen.png"]; logo = by_part["word/media/logo.png"]
+        assert screen["rank"] < logo["rank"]
+        assert screen["score"]["total"] > logo["score"]["total"]
+        assert "小さな配置の繰り返し（ロゴ・装飾の可能性）" in logo["hints"]
+        assert len(logo["placements"]) == 5
+        assert by_part["word/media/solid.png"]["score"]["components"]["text_likeness"] == 0
+        assert any("写真の可能性" in h for h in by_part["word/media/photo.png"]["hints"])
+        assert by_part["word/media/diagram.svg"]["score"]["components"]["text_likeness"] == 30
+        emf = by_part["word/media/diagram.emf"]
+        assert emf["undecodable"] and emf["score"]["components"]["text_likeness"] == 12
+        assert {r["status"] for r in data["unavailable"]} == {"external", "missing_part"}
+        assert set(screen["score"]["basis"]) == set(screen["score"]["components"])
+        assert screen["metrics"]["measured"] and screen["metrics"]["bytes_per_pixel"]
+        md = (out / "_image-priority.md").read_text(encoding="utf-8")
+        assert "スコアは重要さや文字の有無の判定ではない" in md
+        assert "OCR は使わず" in md and "配置" in md and "文字らしさ" in md
+        first = (out / "_image-priority.json").read_bytes()
+        image_priority.write(out, images, unavailable, 1)
+        assert (out / "_image-priority.json").read_bytes() == first
+
+
+def test_cli_image_priority_scan_png_nested_and_zero():
+    import json
+    import shutil
+    import forge_md
+    import make_sample_pdf
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d); src, out = d / "src", d / "out"
+        (src / "子").mkdir(parents=True)
+        _priority_docx(src / "同名.docx"); _priority_docx(src / "子" / "同名.docx")
+        (src / "単独.png").write_bytes(_png_bytes(900, 600, "screen"))
+        make_sample_pdf.make_scan(src / "スキャン.pdf")
+        _pdf_with_image(src / "未抽出.pdf",
+                        b"/Type /XObject /Subtype /Image /Width 8 /Height 8 "
+                        b"/ColorSpace /DeviceGray /BitsPerComponent 1 "
+                        b"/Filter /CCITTFaxDecode")
+        assert forge_md.main(["--src", str(src), "--out", str(out), "--no-images"]) == 1
+        data = json.loads((out / "_image-priority.json").read_text(encoding="utf-8"))
+        assert data["summary"]["documents"] == 5
+        assert any(r["document"] == "スキャン.pdf"
+                   and "textless_page" in r["placements"][0]["flags"]
+                   for r in data["images"])
+        png = [r for r in data["images"] if r["document"] == "単独.png"][0]
+        assert png["source"] == "単独.png" and png["score"]["components"]["context"] == 20
+        assert any(r["path"] and r["path"].startswith("子/media/同名.docx/")
+                   for r in data["images"])
+        assert any(r["document"] == "未抽出.pdf" and r["status"] == "unextracted"
+                   for r in data["unavailable"])
+        src2, out2 = d / "src2", d / "out2"; src2.mkdir()
+        shutil.copy(SAMPLE / "numbering.docx", src2 / "numbering.docx")
+        assert forge_md.main(["--src", str(src2), "--out", str(out2)]) == 0
+        assert (out2 / "_image-priority.md").is_file()
+        assert json.loads((out2 / "_image-priority.json").read_text(
+            encoding="utf-8"))["summary"]["untranscribed"] == 0
+
+
+def test_verify_images_detects_tampering_and_old_docx_md():
+    from forge import pdf_md
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d); src = _synthetic_image_docx(d / "images.docx")
+        out = d / "out"; media = out / "media" / src.name
+        md, _stats = docx_md.convert_with_stats(src, media_dir=media)
+        out.mkdir(exist_ok=True); mdp = out / "images.docx.md"
+        def check(text):
+            mdp.write_text(text, encoding="utf-8")
+            return vf.check_one(src, mdp)
+        assert check(md)["image_missing"] == 0
+        assert check(md.split("## 〔画像一覧〕")[0])["image_missing"] > 0
+        assert check(re.sub(r"参照=2箇所", "参照=1箇所", md, count=1))["image_missing"] > 0
+        assert check(md.replace("申請画面の代替", "消した代替"))["image_missing"] > 0
+        # 旧版 docx MD 相当（配置注記も画像一覧も無い）は合格にせず再変換を要求する形になる
+        old = "\n".join(l for l in md.split("## 〔画像一覧〕")[0].splitlines()
+                        if "画像内の文字は正本に未抽出" not in l) + "\n"
+        assert check(old)["image_missing"] > 0
+        mdp.write_text(md, encoding="utf-8")
+        victim = next(media.glob("*.png")); original = victim.read_bytes()
+        victim.unlink(); assert vf.check_one(src, mdp)["image_missing"] > 0
+        victim.write_bytes(b"tampered")
+        assert vf.check_one(src, mdp)["image_missing"] > 0
+        victim.write_bytes(original); assert vf.check_one(src, mdp)["image_missing"] == 0
+
+        pdf = SAMPLE / "loan-guide.pdf"; pmedia = out / "media" / pdf.name
+        pmd, _ = pdf_md.convert_with_stats(pdf, pmedia)
+        pp = out / "loan-guide.pdf.md"; pp.write_text(pmd, encoding="utf-8")
+        assert vf.check_one(pdf, pp)["image_missing"] == 0
+        no_note = "\n".join(l for l in pmd.splitlines()
+                            if "【変換器】画像 配置 " not in l) + "\n"
+        pp.write_text(no_note, encoding="utf-8")
+        assert vf.check_one(pdf, pp)["image_missing"] > 0
+        pp.write_text(pmd, encoding="utf-8")
+        victim = next(pmedia.glob("*.png")); original = victim.read_bytes()
+        victim.write_bytes(b"tampered")
+        assert vf.check_one(pdf, pp)["image_missing"] > 0
+        victim.write_bytes(original)
+        (pmedia / f"{victim.stem}.transcript.md").write_text("転記\n", encoding="utf-8")
+        assert vf.check_one(pdf, pp)["image_missing"] > 0
+
+
+def test_pptx_image_out_of_scope_and_old_wording_still_verifies():
+    import zipfile
+    from forge import loss
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        with zipfile.ZipFile(SAMPLE / "flow-deck.pptx") as z:
+            slide = z.read("ppt/slides/slide1.xml").decode()
+        # p:pic の外の図形塗りは転記対象に広げず、喪失に数える
+        slide = slide.replace(
+            "</p:spTree>",
+            '<p:sp><p:nvSpPr><p:cNvPr id="901" name="塗り"/><p:cNvSpPr/><p:nvPr/>'
+            '</p:nvSpPr><p:spPr><a:blipFill><a:blip r:embed="rId999"/>'
+            '</a:blipFill></p:spPr></p:sp></p:spTree>', 1)
+        src = _rezip(SAMPLE / "flow-deck.pptx", d / "fill.pptx",
+                     replace={"ppt/slides/slide1.xml": slide})
+        _md, stats = pptx_md.convert_with_stats(src)
+        assert loss.report(src, stats)["image_references_out_of_scope"]["count"] == 1
+        # 旧版 pptx MD には画素数の追記が無いが、配置・抽出実体が合えば画像検査は通る
+        out = d / "out"; media = out / "media" / "flow-deck.pptx"
+        md, _ = pptx_md.convert_with_stats(SAMPLE / "flow-deck.pptx", media_dir=media)
+        old = re.sub(r" \d+x\d+画素", "", md)
+        out.mkdir(exist_ok=True); mdp = out / "flow-deck.pptx.md"
+        mdp.write_text(old, encoding="utf-8")
+        assert vf.check_one(SAMPLE / "flow-deck.pptx", mdp)["image_missing"] == 0
+
+
+def test_image_stage_independent_regressions_docx_and_priority():
+    # 2026-12-12 独立検証の再現: customXml/smartTag 包み、%20 の rels、特殊な資料名、
+    # 空白だけの転記、同文の代替テキストの片方削除、極小画像の手がかり
+    from forge import image_priority
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d); img = _png_bytes(200, 100, "screen")
+        body = ('<w:customXml w:element="x">'
+                + _para(_docx_drawing(_pic_el("r1", 1, alt="同じ代替")), "包まれた本文")
+                + '</w:customXml><w:smartTag w:element="y">'
+                + _para(_docx_drawing(_pic_el("r2", 2, alt="同じ代替")), "smart本文")
+                + '</w:smartTag>'
+                + _para(_docx_drawing(_pic_el("r3", 3)), "空白名")
+                + _para(_docx_drawing(_pic_el("r4", 4)), "極小"))
+        src = d / "x; 転記）y|z.docx"
+        _make_docx(src, f'<w:document {_IMG_NS}><w:body>{body}</w:body></w:document>', {
+            "word/_rels/document.xml.rels": _rels_xml(
+                ("r1", "image", "media/a.png"), ("r2", "image", "media/b.png"),
+                ("r3", "image", "media/my%20image.png"), ("r4", "image", "media/tiny.png")),
+            "word/media/a.png": img, "word/media/b.png": _png_bytes(201, 100, "screen"),
+            "word/media/my image.png": _png_bytes(202, 100, "screen"),
+            "word/media/tiny.png": _png_bytes(2, 11, "solid")})
+        out = d / "out"; media = out / "media" / src.name
+        md, stats = docx_md.convert_with_stats(src, media_dir=media)
+        assert "包まれた本文" in md and "smart本文" in md
+        assert all(e.status == "embedded" for e in stats.registry.entries)
+        out.mkdir(exist_ok=True); mdp = out / (src.name + ".md")
+        mdp.write_text(md, encoding="utf-8")
+        r = vf.check_one(src, mdp)
+        assert r["missing"] == 0 and r["image_missing"] == 0, r
+        images, _un = image_priority.collect(src.name, ".docx", stats, out, out, src)
+        tiny = [x for x in images if x["pixels"] == [2, 11]][0]
+        assert any("極小画像" in h for h in tiny["hints"])
+        # 同文の代替テキストは件数まで見る（片方削除で落ちる）
+        mdp.write_text(md.replace("代替テキスト=同じ代替", "代替テキスト=消した", 1),
+                       encoding="utf-8")
+        assert vf.check_one(src, mdp)["image_missing"] > 0
+        # 空白だけの転記ファイルは転記済みにしない
+        victim = next(media.glob("*.png"))
+        (media / (victim.stem + ".transcript.md")).write_text("  \n\n", encoding="utf-8")
+        md2, stats2 = docx_md.convert_with_stats(src, media_dir=media)
+        assert not any(e.transcribed for e in stats2.registry.entries)
+        mdp.write_text(md2, encoding="utf-8")
+        assert vf.check_one(src, mdp)["image_missing"] == 0
+
+
+def test_image_stage_independent_regressions_pdf_inline_form_and_pptx_scope():
+    # PDF インライン画像の略記（/CS /RGB）と Form 内2配置、pptx 描画/マスタ類の対象外計数
+    import make_sample_pdf
+    from forge import loss, pdf_md
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d); b = make_sample_pdf.PdfBuilder()
+        img = b.stream(b.reserve(),
+                       b"/Type /XObject /Subtype /Image /Width 4 /Height 4 "
+                       b"/ColorSpace /DeviceRGB /BitsPerComponent 8", bytes(range(48)))
+        form = b.stream(b.reserve(),
+                        b"/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources "
+                        b"<< /XObject << /Im2 " + str(img).encode() + b" 0 R >> >>",
+                        b"q 80 0 0 80 0 0 cm /Im2 Do Q q 40 0 0 40 100 0 cm /Im2 Do Q\n")
+        ops = (b.text(60, 750, 12, "架空の本文。") + b"q 1 0 0 1 60 500 cm /Im1 Do Q\n"
+               + b"q 50 0 0 50 60 300 cm BI /W 2 /H 2 /CS /RGB /BPC 8 ID "
+               + bytes([255, 0, 0, 0, 255, 0, 0, 0, 255, 9, 9, 9]) + b" EI Q\n")
+        p = d / "inline.pdf"; make_sample_pdf._finish(b, p, [ops], image=form)
+        out = d / "out"; md, stats = pdf_md.convert_with_stats(p, out / "media" / p.name)
+        assert len(stats.images) == 3 and all(r["extracted"] for r in stats.images)
+        out.mkdir(exist_ok=True); mdp = out / (p.name + ".md")
+        mdp.write_text(md, encoding="utf-8")
+        r = vf.check_one(p, mdp)
+        assert r["image_checks"] == 3 and r["image_missing"] == 0, r
+        for f in (out / "media" / p.name).glob("*"):
+            f.unlink()
+        assert vf.check_one(p, mdp)["image_missing"] > 0
+        ns = ('xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+              'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+              'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"')
+        src = _rezip(SAMPLE / "flow-deck.pptx", d / "s.pptx", extra={
+            "ppt/drawings/drawing1.xml": f'<p:drawing {ns}><a:blip r:embed="rX"/></p:drawing>',
+            "ppt/handoutMasters/handoutMaster1.xml":
+                f'<p:handoutMaster {ns}><a:blip r:embed="rY"/></p:handoutMaster>'})
+        _md, st = pptx_md.convert_with_stats(src)
+        oos = loss.report(src, st)["image_references_out_of_scope"]
+        assert oos["count"] == 2 and len(oos["parts"]) == 2, oos
 
 
 if __name__ == "__main__":

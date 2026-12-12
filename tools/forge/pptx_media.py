@@ -25,6 +25,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import re
 import zipfile
 from dataclasses import dataclass, field
@@ -54,6 +55,10 @@ class Media:
     svg_text_total: int = None      # SVG の <text> 要素数（SVGでない/読めないとき None）
     svg_text_nonempty: int = None   # うち文字のあるもの
     svg_parse_error: bool = False
+    size_bytes: int = 0
+    image_format: str = ""          # Pillow が判定した形式（SVG は "SVG"）
+    pixels: tuple = None
+    undecodable: str = ""           # そのままでは画素へ復号できない理由（EMF/WMF 等）
 
     @property
     def external(self):
@@ -107,7 +112,11 @@ def collect(path: Path, slides, media_dir: Path = None, rel_prefix: str = "") ->
 
                     def make(t=target, sha=sha):
                         ext = Path(t).suffix.lower()
-                        return Media(part=t, sha16=sha[:16], ext=ext if _SAFE_EXT.match(ext) else ".bin")
+                        md = Media(part=t, sha16=sha[:16],
+                                   ext=ext if _SAFE_EXT.match(ext) else ".bin",
+                                   size_bytes=len(cache[t][1]))
+                        probe_image(md, cache[t][1])
+                        return md
                     md = entry(sha, make)
                     if target not in md.parts:
                         md.parts.append(target)
@@ -122,6 +131,29 @@ def collect(path: Path, slides, media_dir: Path = None, rel_prefix: str = "") ->
             _store(md, cache[md.part][1], media_dir, rel_prefix)
     return out
 
+
+def probe_image(e, data: bytes):
+    """形式と画素数をヘッダーだけで見る（全画素は復号しない）。
+
+    EMF/WMF は Pillow が大きさだけ読めても画素への復号ができない（loader が無い）。
+    壊れた画像・未知の形式も理由を残す。SVG は XML として別に扱う。
+    """
+    head = data[:512].lstrip()
+    if e.ext == ".svg" or (head.startswith(b"<") and b"<svg" in data[:4096]):
+        e.image_format = "SVG"
+        return
+    try:
+        from PIL import Image
+        with Image.open(io.BytesIO(data)) as im:
+            fmt, size = im.format or "", im.size
+    except Exception as ex:
+        e.undecodable = f"画像として判定できない（{type(ex).__name__}。EMF/WMF/HD Photo・壊れた画像等）"
+        return
+    e.image_format = fmt
+    if fmt == "WMF" or e.ext in (".emf", ".wmf"):
+        e.undecodable = "EMF/WMF（ベクタ形式。Pillow で画素へ復号できない。Office 等で描画して確認する）"
+        return
+    e.pixels = tuple(size)
 
 def _is_svg(md: Media) -> bool:
     return "asvg:svgBlip" in md.roles or any(p.lower().endswith(".svg") for p in md.parts)
@@ -151,7 +183,7 @@ def _store(md: Media, data: bytes, media_dir: Path, rel_prefix: str):
     md.rel_path = f"{rel_prefix}{dest.name}"
     md.transcript_rel = f"{rel_prefix}{md.sha16}{TRANSCRIPT_SUFFIX}"
     tr = media_dir / (md.sha16 + TRANSCRIPT_SUFFIX)
-    md.transcribed = tr.exists() and tr.stat().st_size > 0   # 空ファイルは転記済みにしない
+    md.transcribed = tr.exists() and bool(tr.read_text(encoding="utf-8", errors="replace").strip())   # 空・空白だけは転記済みにしない
 
 
 def by_shape(media_list) -> dict:
@@ -175,6 +207,10 @@ def status_text(md: Media) -> str:
     if md.status == "missing_part":
         return f"メディアが見つからない（参照先パーツ {md.part} が無い）"
     base = f"メディア={','.join(md.parts or [md.part])} sha256先頭16={md.sha16}"
+    if md.pixels:
+        base += f" {md.pixels[0]}x{md.pixels[1]}画素"
+    if md.undecodable:
+        base += f"; {md.undecodable}"
     if md.svg_parse_error:
         base += "; SVGをXMLとして読めなかった（<text>要素数は未計数）"
     elif md.svg_text_total is not None:
@@ -215,4 +251,5 @@ def summary(media_list) -> dict:
         "transcribed": sum(1 for md in emb if md.transcribed),
         "untranscribed": sum(1 for md in emb if md.transcribed is False),
         "unchecked": sum(1 for md in emb if md.transcribed is None),
+        "undecodable": sum(1 for md in emb if md.undecodable),
     }

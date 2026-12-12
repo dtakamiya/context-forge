@@ -15,6 +15,10 @@
   白文字（w:color=FFFFFF。直接書式のみ。スタイル継承・テーマ色・背景との組合せは未判定）・
   フィールド（命令と保存された結果。結果は写しで再計算していない）・入れ子表（文字は外側の
   セルに平文化されるため、存在・場所・行列数を表の直後に注記）。箇条書きは ilvl で字下げする（採番はラベル自体が階層を示すため字下げしない）。
+画像（2026-12-12 追加。範囲の線引きは office_media.py 冒頭）: 配置の直後に変換器行で
+  位置（段落・表のセル・テキストボックス・ヘッダー等）・配置サイズ・代替テキスト・抽出先・
+  転記の有無を出し、末尾にメディア単位の画像一覧を置く。文字の無い画像だけの段落も落とさない。
+  画像内の文字は正本に抽出せず、転記も取り込まない（pptx と同じ）。
 変更履歴: 未確定の変更履歴があれば変換せず TrackedChangesError（tools/docx_revisions.py。
   検証器と共有するガード。承諾/却下の自動適用はしない）。w:trackRevisions が ON なだけで
   履歴の実体が無い資料は変換し、Stats.track_revisions に残す（警告は CLI 側）。
@@ -31,7 +35,7 @@ from lxml import etree
 
 import docx_revisions   # tools/ 直下。検証器と共有する変更履歴ガード（forge_tree と同じ置き方）
 from . import docx_numbering as numbering
-from . import embedded
+from . import embedded, office_media
 from .markup import cell_text, front_matter, md_table, note, one_line, src, struct_heading
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -121,6 +125,9 @@ class Stats:
     white_runs: int = 0
     fields: int = 0
     nested_tables: int = 0
+    registry: object = None         # office_media.Registry（画像配置と転記対応）
+    embedded_books: list = field(default_factory=list)   # 埋め込みブックの画像レジストリ
+    page_size_in: tuple = None      # 節の用紙サイズが一意なときだけ（優先順位表の面積比用）
 
 
 @dataclass
@@ -439,19 +446,25 @@ def _comment_block(c: Comment, fname: str, where: str, num: numbering.Numberer,
 
 # ------------------------------------------------------------------ 本文
 def _blocks(parent):
-    """本文直下の段落・表。コンテンツコントロール(w:sdt: 目次・表紙等)の中身も文書順に展開する。"""
+    """本文直下の段落・表。コンテンツコントロール(w:sdt: 目次・表紙等)と
+    ブロック単位の w:customXml / w:smartTag の中身も文書順に展開する
+    （2026-12-12 独立検証: 包まれた段落の本文・画像が落ち、検証で欠落になった）。"""
     for el in parent:
         if el.tag == _q("sdt"):
             content = el.find(_q("sdtContent"))
             if content is not None:
                 yield from _blocks(content)
+        elif el.tag in (_q("customXml"), _q("smartTag")):
+            yield from _blocks(el)
         else:
             yield el
 
 
 class _Doc:
-    def __init__(self, z: zipfile.ZipFile, fname: str):
+    def __init__(self, z: zipfile.ZipFile, fname: str, media_dir=None, rel_prefix: str = ""):
         self.z, self.fname = z, fname
+        self.registry = office_media.Registry(z, media_dir, rel_prefix)
+        self._rels_cache = {}
         self.styles = _style_names(z)
         self.defs = numbering.load(z)
         self.num_body = numbering.Numberer(self.defs)
@@ -465,6 +478,58 @@ class _Doc:
         self.last = "本文先頭"   # 直前に出したブロックの位置（空段落アンカーの説明用）
         self.emitted: set = set()  # 出力した本文段落（要素そのもの）
         self.embedded_done: set = set()  # 出力したグラフ/SmartArt パーツ
+        self.stats.registry = self.registry
+
+    def _image_lines(self, el, part: str, locate, flags=(), kind=None) -> List[str]:
+        """要素配下の画像配置を登録して変換器行にする。locate(Placement) が位置文字列を返す。"""
+        self.registry.scanned_parts.add(part)
+        host = self._rels_cache.setdefault(part, office_media.rels(self.z, part))
+        registered = []
+        for p, refs in office_media.find_placements(el, part, host):
+            p.location = locate(p)
+            p.flags += list(flags)
+            anc = {etree.QName(a).localname for a in p.element.iterancestors()}
+            p.flags += [f for f, t in (("textbox", "txbxContent"), ("table", "tc"))
+                        if t in anc and f not in p.flags]
+            if kind and p.kind != "ole_preview":
+                p.kind = kind
+            registered.append((p, self.registry.add(p, refs)))
+        return office_media.placement_notes(registered)
+
+    def background(self, root) -> List[str]:
+        bg = root.find(_q("background"))
+        if bg is None:
+            return []
+        lines = self._image_lines(bg, "word/document.xml",
+                                  lambda p: "文書背景（w:background）",
+                                  flags=("background",), kind="background")
+        return lines + [""] if lines else []
+
+    def other_images(self) -> List[str]:
+        """グラフ・SmartArt・描画パーツ内の画像と、範囲外パーツの画像参照の計数。"""
+        lines = []
+        for part in sorted(self.z.namelist()):
+            if part in self.registry.scanned_parts or not part.startswith("word/"):
+                continue
+            if not part.endswith((".xml", ".vml")) or "/_rels/" in part:
+                continue
+            try:
+                root = etree.fromstring(self.z.read(part))
+            except etree.XMLSyntaxError:
+                lines.append(note(f"{part} をXMLとして読めないため、画像参照は未走査"))
+                continue
+            if re.match(r"word/(charts/[^/]+|diagrams/[^/]+|drawings/[^/]+)\.(xml|vml)$", part):
+                lines += self._image_lines(root, part, lambda p, part=part: f"{part} 内",
+                                           flags=("chart_or_diagram",))
+            else:
+                n = office_media.count_references(root)
+                if n:
+                    self.registry.out_of_scope.append((part, n))
+        if not lines:
+            return []
+        return [struct_heading("グラフ・SmartArt・描画パーツ内の画像"),
+                note("本文の配置から位置を特定できないパーツ内の画像参照（位置はパーツ名まで。"
+                     "グラフの図形塗り・ユーザー図形、SmartArt の描画コピー等）")] + lines + [""]
 
     def _embedded(self, el, part: str = "word/document.xml") -> List[str]:
         """段落・表の中のグラフ/SmartArt/OLE をその直後に出す（embedded.py）。"""
@@ -503,12 +568,29 @@ class _Doc:
                 self.last = where
             else:
                 continue
+            out += self._body_images(el)
             out += self._embedded(el)
             for p in _paras(el):
                 for cid in index.get(p, []):
                     if cid not in self.placed:
                         out += self._place(cid, self._where(p, el))
         return out
+
+    def _body_images(self, el) -> List[str]:
+        def locate(p):
+            if el.tag == _q("tbl"):
+                para = next((a for a in p.element.iterancestors() if a.tag == _q("p")), None)
+                cell = _cell_of(para, el) if para is not None else ""
+                where = f"表{self.n_t}" + (f" {cell}" if cell else "")
+            elif el in self.emitted:
+                where = self.last
+            else:
+                where = f"文字の無い段落（{self.last}の直後）"
+            if any(a.tag == _q("txbxContent") for a in p.element.iterancestors()):
+                where += "内のテキストボックス"
+            return where
+        lines = self._image_lines(el, "word/document.xml", locate)
+        return lines + [""] if lines else []
 
     def _paragraph(self, el) -> List[str]:
         out = []
@@ -537,10 +619,19 @@ class _Doc:
             return self.last
         return f"空段落（{self.last}の直後）"
 
+    def _comment_images(self, cid: str) -> List[str]:
+        c = self.comments[cid]
+        if c.el is None:
+            return []
+        lines = self._image_lines(c.el, "word/comments.xml",
+                                  lambda p: f"コメントid={cid} 内", flags=("comment",))
+        return lines + [""] if lines else []
+
     def _place(self, cid: str, where: str) -> List[str]:
         self.placed.add(cid)
         self.stats.comments_anchored += 1
-        return _comment_block(self.comments[cid], self.fname, where, self.num_cm, self.stats, self.styles)
+        return (_comment_block(self.comments[cid], self.fname, where, self.num_cm, self.stats, self.styles)
+                + self._comment_images(cid))
 
     def unanchored(self) -> List[str]:
         rest = [cid for cid in self.comments if cid not in self.placed]
@@ -555,6 +646,7 @@ class _Doc:
             self.stats.comments_unanchored.append(cid)
             out += _comment_block(self.comments[cid], self.fname, f"アンカー不明（{why}）",
                                   self.num_cm, self.stats, self.styles)
+            out += self._comment_images(cid)
         return out
 
     def extras(self) -> List[str]:
@@ -564,14 +656,28 @@ class _Doc:
         for name in parts:
             root = etree.fromstring(self.z.read(name))
             num = numbering.Numberer(self.defs)
-            blocks, i = [], 0
+            blocks, i, labels = [], 0, {}
             for p in _paras(root):
                 block = Block()
                 if _add_para(block, p, num.next(p), self.stats, f"{name} 段落{i + 1}", self.styles,
                              headings=False):
                     i += 1
+                    labels[p] = f"{name} 段落{i}"
                     blocks += block.render(self.fname, f"{name} 段落{i}") + [""]
+                else:
+                    labels[p] = f"{name} 文字の無い段落（段落{i}の直後）" if i else f"{name} 文字の無い段落（先頭）"
                 blocks += self._embedded(p, name)
+            kind = ("header_footer" if re.search(r"/(header|footer)\d*\.xml$", name)
+                    else "footnote")
+            def locate(p, labels=labels, name=name):
+                para = next((a for a in p.element.iterancestors() if a.tag == _q("p")), None)
+                where = labels.get(para, name)
+                if any(a.tag == _q("txbxContent") for a in p.element.iterancestors()):
+                    where += "内のテキストボックス"
+                return where
+            img = self._image_lines(root, name, locate, flags=(kind,))
+            if img:
+                blocks += img + [""]
             nested = _nested_notes(root, self.stats, name)
             if nested:
                 blocks += [src(self.fname, f"{name} 入れ子表")] + nested + [""]
@@ -590,28 +696,41 @@ def _refs_in_parts(z: zipfile.ZipFile) -> Dict[str, str]:
     return out
 
 
-def convert_with_stats(path: Path, rel: str = None):
+def convert_with_stats(path: Path, rel: str = None, media_dir: Path = None, rel_prefix: str = None):
     """(MD文字列, Stats)。Stats は喪失レポート（forge/loss.py）が使う。
 
-    未確定の変更履歴があれば docx_revisions.TrackedChangesError（MDは作らない）。
+    media_dir を渡すと画像をそこへ抽出する（MD からの相対パスは rel_prefix、省略時は
+    media_dir の親子2段）。未確定の変更履歴があれば TrackedChangesError（MDは作らない）。
     """
-    embedded.begin_top()
+    if rel_prefix is None:
+        rel_prefix = f"{media_dir.parent.name}/{media_dir.name}/" if media_dir is not None else ""
+    embedded.begin_top(media_dir, rel_prefix)
     revisions = docx_revisions.ensure_no_tracked_changes(path)
     z = zipfile.ZipFile(path)
-    doc = _Doc(z, path.name)
+    doc = _Doc(z, path.name, media_dir, rel_prefix)
     doc.stats.track_revisions = revisions.track_revisions
-    body = etree.fromstring(z.read("word/document.xml")).find(_q("body"))
+    root = etree.fromstring(z.read("word/document.xml"))
+    sizes = {(int(e.get(_q("w"))) / 1440.0, int(e.get(_q("h"))) / 1440.0)
+             for e in root.iter(_q("pgSz")) if e.get(_q("w")) and e.get(_q("h"))}
+    doc.stats.page_size_in = sizes.pop() if len(sizes) == 1 else None
+    body = root.find(_q("body"))
     out = front_matter(path, "docx", rel)
     out.append(note("読み順: 本文は word/document.xml の文書順（段落・表）。テキストボックスは"
                     "それを含む段落の直後、グラフ/SmartArt/OLE は参照する段落・表の直後、"
                     "ヘッダ/フッタ・脚注等は末尾。浮動図形・段組みの見た目上の順序ではない。"))
     out.append("")
+    out += doc.background(root)
     out += doc.body(body)
     out += doc.extras()
     out += doc.unanchored()
     out += embedded.orphan_lines(z, "word/", doc.embedded_done, path.name)
+    out += doc.other_images()
+    doc.stats.embedded_books = embedded.image_books()
+    out += office_media.media_section(
+        doc.registry, path.name, "word/media/",
+        office_media.fallback_media(z, sorted(doc.registry.scanned_parts)))
     return "\n".join(out).rstrip() + "\n", doc.stats
 
 
-def convert(path: Path, rel: str = None) -> str:
-    return convert_with_stats(path, rel)[0]
+def convert(path: Path, rel: str = None, media_dir: Path = None) -> str:
+    return convert_with_stats(path, rel, media_dir)[0]
