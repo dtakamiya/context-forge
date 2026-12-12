@@ -3,6 +3,7 @@
   "converted": [
     "flow-deck.pptx",
     "flow.png",
+    "loan-guide.pdf",
     "loan-ledger.xlsx",
     "numbering.docx",
     "requirements.docx",
@@ -11,7 +12,7 @@
   "skipped": [
     {
       "file": "_ground-truth.json",
-      "reason": "未対応の形式（.json。対応は .docx/.xlsx/.pptx/.png）"
+      "reason": "未対応の形式（.json。対応は .docx/.xlsx/.pptx/.pdf/.png）"
     },
     {
       "file": "flow.png.transcript.md",

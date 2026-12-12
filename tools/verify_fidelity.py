@@ -8,8 +8,10 @@ docx の変更履歴ガードの定義は tools/docx_revisions.py を変換器�
 未確定の変更履歴がある docx は、MDがあっても無くても検証せず失敗に数える
 （古い出力MDが欠落0に見える抜け道を塞ぐ。承諾/却下は人間が決める）。
 w:trackRevisions が ON なだけで履歴の実体が無い資料は検証し、警告を結果に残す。
-元資料は zip 内の XML を標準ライブラリ
-(zipfile + xml.etree) だけで直接走査して断片を作る（変換器は lxml / 別ロジック）。
+Office 形式は zip 内の XML を標準ライブラリ
+(zipfile + xml.etree) だけで直接走査して断片を作り（変換器は lxml / 別ロジック）、
+pdf は pypdf で抽出する（変換器の文字は pdfminer.six。主指標はページ単位の
+文字多重集合で、詳細は下の pdf 節と DESIGN.md。補助テキストは両方 pypdf で死角が共通）。
 ただし「何を断片と数えるか」の定義は私(作者)が両方に持つため完全な独立ではない。
 
 出力（資料ごと）:
@@ -17,13 +19,13 @@ w:trackRevisions が ON なだけで履歴の実体が無い資料は検証し�
   変換器が足した行数(『> 【変換器】』行と『〔…〕』見出し) /
   原文にもMD構文にも由来しない残余文字数（= 無印の余分な追加の疑い）
 xlsx はセル値・コメント・数式に加え、データ検証（x14拡張含む）の式/入力・エラーメッセージと条件付き書式の
-式/対象文字列、描画図形の文字も断片にする。3形式ともグラフ（c:/cx: の段落・参照式・キャッシュ値）と
+式/対象文字列、描画図形の文字も断片にする。Office 3形式ともグラフ（c:/cx: の段落・参照式・キャッシュ値）と
 SmartArt データの文字を断片にする（OLE・埋め込みブック・軸目盛り等の描画文字列は対象外）（変換器はこれらを変換器行の外に原文引用する規約なので、可視本文で
 そのまま照合できる。塗り・印刷タイトル等の書式の事実はテキスト断片ではないため見ていない）。
 docx の自動採番ラベルは XML に無い文字のため、出所コメントの申告（num="…" @L…）どおりの位置にあるものだけ
 残余から除く（採番の正しさは保証しない）。--pdf で LibreOffice の描画文字と照合する（無ければ理由つきでスキップ）。
 検証できないこと:
-  読み順の正しさ(pptx)、意味の保存、画像の転記、図形間の関係(矢印の向き等)の正しさ。
+  読み順の正しさ(pptx・pdf)、pdf の座標・行の束ね方、意味の保存、画像の転記、図形間の関係(矢印の向き等)の正しさ。
   断片が短い場合の別箇所での偶然一致（消費方式で緩和するが皆無にはならない）。
 """
 from __future__ import annotations
@@ -378,12 +380,259 @@ def match(fragments, visible, ordered):
     return missing, reversed_n, residue
 
 
-def check_one(src: Path, md: Path, revision_scan=None):
+# ------------------------------------------------------------ pdf 形式（pypdf の別経路）
+# 変換器の文字は pdfminer.six、こちらは pypdf。行分割・空白・順序は抽出器で違うため、
+# 主指標はページ単位の正規化文字（空白・U+FFFD・制御文字を除く）の多重集合。
+# 同じページ内での入れ替え・読み順・座標の正しさは保証しない（DESIGN.md）。
+# 補助テキスト（文書情報・しおり・注釈・リンク先・フォーム・添付名）は両方 pypdf なので
+# 死角は共通だが、MD への書き落としは検出する。forge/ は import しない。
+class PdfPasswordError(Exception):
+    pass
+
+
+class PdfNoTextError(Exception):
+    pass
+
+
+class PdfLimitError(Exception):
+    pass
+
+
+class PdfNoPagesError(Exception):
+    pass
+
+
+# 変換器（forge/pdf_md.py）と同じファイルサイズ・ページ数上限。forge/ を import しないため
+# 値はここにも書くが、ずれは tests/test_forge.py で検出する。文字数（500万）は LTChar の数で
+# pypdf の文字数とは数え方が違い、画像の画素/展開量は検証器が画像を復号しないため、
+# どちらも変換器側だけの上限（検証側の入力はサイズとページ数で縛る）。
+PDF_MAX_BYTES = 256 * 1024 * 1024
+PDF_MAX_PAGES = 2000
+
+
+def _pdf_reader(path):
+    from pypdf import PdfReader
+    size = Path(path).stat().st_size
+    if size > PDF_MAX_BYTES:
+        raise PdfLimitError(f"ファイルが上限 {PDF_MAX_BYTES // (1024 * 1024)}MiB を超えます"
+                            f"（{size} バイト。検証していません）")
+    reader = PdfReader(str(path))
+    if reader.is_encrypted and reader.decrypt("") == 0:
+        raise PdfPasswordError("パスワードが要る暗号化 PDF です（検証していません。"
+                               "人間が解除した写しを用意してください）")
+    if len(reader.pages) > PDF_MAX_PAGES:
+        raise PdfLimitError(f"ページ数が上限 {PDF_MAX_PAGES} を超えます"
+                            f"（{len(reader.pages)}。検証していません）")
+    if not len(reader.pages):
+        # 断片0件の「100%」にしない。変換器も0ページは失敗にする
+        raise PdfNoPagesError("ページがありません（0ページの PDF）。検証していません")
+    return reader
+
+
+def _pdf_chars(s):
+    return Counter(c for c in s if not c.isspace() and c != "�" and ord(c) >= 32 and ord(c) != 127)
+
+
+def _pdf_classified_lines(text):
+    """[(行, ページ番号 or None, 描画行か)]。描画行 = ページの描画行節の中の `- ` 行だけ。
+
+    描画行節の外の `- ` 行や、節の中でも `- ` で始まらない行は描画行ではない
+    （補助テキスト側の残余として数える。無印の追加を描画行の陰に隠せないため）。
+    """
+    out, current, drawing = [], None, False
+    for line in text.split("\n"):
+        m = re.match(r"^## 〔ページ (\d+)〕$", line)
+        if m:
+            current, drawing = int(m.group(1)), False
+            out.append((line, current, False))
+            continue
+        if line.startswith("## "):
+            current, drawing = None, False
+        elif current is not None and line.startswith("### "):
+            drawing = line == "### 〔描画行〕"
+            out.append((line, current, False))
+            continue
+        out.append((line, current, bool(current is not None and drawing and line.startswith("- "))))
+    return out
+
+
+def _pdf_md_pages(text):
+    """{ページ番号: 描画行の原文}。固定構文（座標タグ・区切り）だけを外す。"""
+    pages = {}
+    for line, current, drawing in _pdf_classified_lines(text):
+        if current is not None:
+            pages.setdefault(current, [])
+        if not drawing:
+            continue
+        body = re.sub(r"^- .*?: (?=\[)", "", line, count=1)
+        for seg in re.split(r" \| (?=\[)", body):
+            seg = re.sub(r"^\[[^\]]*\] ?", "", seg)
+            seg = seg.replace("\\\\", "\0").replace("\\<", "\x01").replace("\\|", "|")
+            pages[current].append(seg.replace("<br>", "\n").replace("\x01", "<").replace("\0", "\\"))
+    return {k: "".join(v) for k, v in pages.items()}
+
+
+_PDF_LINE_BREAKS = re.compile(r"\r\n|[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]")
+
+
+def _pdf_aux_norm(s, from_md=False):
+    """補助テキスト照合の正規化。改行以外の空白を除き、行境界は残す（Office の norm と同じ流儀）。
+
+    MD 側だけ、変換器のエスケープ（\\\\ と \\<）を戻してから改行印 <br> を改行にする。
+    順序が逆だと原文の literal な <br>（MD では \\<br>）まで改行になって誤欠落する。
+    `>` や `|` は原文にありうるので一律には消さない（引用符の `>` は残余計算で構文文字として除く）。
+    """
+    if from_md:
+        s = (s.replace("\\\\", "\0").replace("\\<", "\x01").replace("<br>", "\n")
+             .replace("\x01", "<").replace("\0", "\\"))
+    s = _PDF_LINE_BREAKS.sub("\n", s)
+    s = re.sub(r"[^\S\n]+", "", s)
+    return re.sub(r"\n+", "\n", s)
+
+
+def _pdf_aux_fragments(reader):
+    """補助テキストの断片（変換器とは別に pypdf の構造を直接読む）。"""
+    out = []
+    def obj(v):
+        return v.get_object() if hasattr(v, "get_object") else v
+    try:
+        out += [str(v) for v in (reader.metadata or {}).values() if v is not None and str(v)]
+    except Exception:
+        pass
+    def visit(items):
+        for it in items or []:
+            visit(it) if isinstance(it, list) else out.append(str(getattr(it, "title", it)))
+    try:
+        visit(reader.outline)
+    except Exception:
+        pass
+    for page in reader.pages:
+        for ref in obj(page.get("/Annots")) or []:
+            a = obj(ref)
+            if not isinstance(a, dict) or str(a.get("/Subtype", "")) == "/Widget":
+                continue
+            out += [str(a[k]) for k in ("/T", "/Subj", "/Contents") if a.get(k)]
+            action = obj(a.get("/A")) or {}
+            if isinstance(action, dict) and action.get("/URI"):
+                out.append(str(action["/URI"]))
+    try:
+        for name, f in (reader.get_fields() or {}).items():
+            out.append(str(name))
+            if f.get("/TU"):
+                out.append(str(f["/TU"]))
+            if f.get("/V") is not None and str(f["/V"]):
+                out.append(str(f["/V"]))
+    except Exception:
+        pass
+    try:
+        root = obj(reader.trailer.get("/Root")) or {}
+        names = obj(root.get("/Names")) or {}
+        found = []
+        def tree(node, depth=0):
+            node = obj(node)
+            if not isinstance(node, dict) or depth > 20:
+                return
+            arr = obj(node.get("/Names")) or []
+            for i in range(0, len(arr) - 1, 2):
+                spec = obj(arr[i + 1])
+                found.append(str((spec.get("/UF") or spec.get("/F") or arr[i]) if isinstance(spec, dict) else arr[i]))
+            for kid in obj(node.get("/Kids")) or []:
+                tree(kid, depth + 1)
+        tree(names.get("/EmbeddedFiles"))
+        out += found
+    except Exception:
+        pass
+    return [x for x in out if x.strip()]
+
+
+def check_pdf(src, text, reader=None):
+    """(主指標の辞書, 変換器行数)。文字0件の『欠落0』を通さないため、テキスト層なしは例外。"""
+    reader = reader or _pdf_reader(src)
+    page_texts = [(p.extract_text() or "") for p in reader.pages]
+    if not page_texts:
+        raise PdfNoPagesError("ページがありません（0ページの PDF）。検証していません")
+    if not any(t.strip() for t in page_texts):
+        raise PdfNoTextError(f"全{len(page_texts)}ページにテキスト層の文字がありません（スキャン等）。"
+                             "検証していません（画像転記か OCR 済みの写しが要ります）")
+    md_pages = _pdf_md_pages(text)
+    missing = extra = total = 0
+    per_page, samples = [], []
+    for i, t in enumerate(page_texts, 1):
+        want, got = _pdf_chars(t), _pdf_chars(md_pages.get(i, ""))
+        m, e = want - got, got - want
+        total += sum(want.values())
+        missing += sum(m.values())
+        extra += sum(e.values())
+        if m or e:
+            per_page.append({"page": i, "missing_chars": sum(m.values()), "extra_chars": sum(e.values()),
+                             "missing": dict(list(m.items())[:20]), "extra": dict(list(e.items())[:20])})
+            samples.append(f"ページ{i}: 欠落{sum(m.values())}字 {''.join(list(m.elements())[:30])!r}"
+                           f" / 余分{sum(e.values())}字 {''.join(list(e.elements())[:30])!r}")
+    for i in sorted(set(md_pages) - set(range(1, len(page_texts) + 1))):
+        extra += sum(_pdf_chars(md_pages[i]).values())
+        samples.append(f"ページ{i}: 元資料に無いページの描画行")
+    # 補助テキストは描画行の外で消費方式（しおりの題が本文見出しと同文でも誤魔化せない）。
+    # 消費後の残余も余分に数える（Office 形式の残余文字と同じ流儀。構文文字だけ除く）。
+    # これが無いと、描画行外への無印の追加・`> ` の捏造注釈・注釈行の重複が欠落0・余分0で通る。
+    # 除くのは正本の構造だけ: HTMLコメント・変換器行・構造見出し（split_md）と描画行そのもの。
+    nondrawing = "\n".join(line for line, _, drawing in _pdf_classified_lines(text) if not drawing)
+    # 逃がした \\ と \< を先に退避する（\<!-- のままだと split_md の HTMLコメント除去が原文を食う）
+    nondrawing = nondrawing.replace("\\\\", "\x02").replace("\\<", "\x03")
+    visible, n_notes = split_md(nondrawing, "pdf")
+    visible = visible.replace("\x02", "\\\\").replace("\x03", "\\<")
+    remaining = _pdf_aux_norm(visible, from_md=True)
+    aux = _pdf_aux_fragments(reader)
+    aux_missing = []
+    for frag in sorted(aux, key=lambda s: -len(_pdf_aux_norm(s))):
+        key = _pdf_aux_norm(frag).strip("\n")
+        if not key:
+            continue
+        i = _find_boundary(remaining, key)
+        if i < 0:
+            aux_missing.append(frag[:60])
+        else:
+            remaining = remaining[:i] + "\0" + remaining[i + len(key):]
+    aux_residue = "".join(ch for ch in remaining if ch not in "\0\n" and ch not in SYNTAX_CHARS)
+    return {
+        "fragments": total, "missing": missing, "residue_chars": extra + len(aux_residue),
+        "residue_sample": aux_residue[:80],
+        "missing_samples": samples[:10],
+        "pdf_format": {
+            "pages": len(page_texts), "pages_with_diff": len(per_page), "per_page_diff": per_page[:20],
+            "drawing_extra_chars": extra,
+            "aux_fragments": len(aux), "aux_missing": len(aux_missing),
+            "aux_missing_samples": aux_missing[:10],
+            "aux_residue_chars": len(aux_residue), "aux_residue_sample": aux_residue[:80],
+            "unmapped_in_md": sum(t.count("�") for t in md_pages.values()),
+            "definition": "断片=ページ単位の正規化文字（空白・U+FFFD・制御文字を除く。MD構文文字も数える）の"
+                          "多重集合。余分=描画行の余分文字＋描画行外で補助テキストを消費した残余"
+                          "（構文文字を除く。Office 形式の残余と同じ流儀）。"
+                          "読み順・行の束ね方・座標・同じページ内の入れ替えは保証しない",
+        },
+    }, n_notes
+
+
+
+def check_one(src: Path, md: Path, revision_scan=None, pdf_reader=None):
     """資料1件の照合。docx に未確定の変更履歴があれば TrackedChangesError（MDは読まない）。
 
     revision_scan は main が MD の有無より先に行ったガード走査の使い回し（省略時はここで走査）。
     """
     kind = src.suffix.lower().lstrip(".")
+    if kind == "pdf":
+        if pdf_reader is None:
+            pdf_reader = _pdf_reader(src)   # MD より先にパスワードで止める（古いMDを通さない）
+        text = md.read_text(encoding="utf-8")
+        r, n_notes = check_pdf(src, text, pdf_reader)
+        total = r.pop("fragments")
+        return {"file": src.name, "kind": kind, "fragments": total,
+                "matched": total - r["missing"], "missing": r["missing"],
+                "coverage_pct": round(100.0 * (total - r["missing"]) / total, 2) if total else 100.0,
+                "order_reversals": None, "converter_lines": n_notes,
+                "residue_chars": r["residue_chars"], "residue_sample": r.get("residue_sample", ""),
+                "missing_samples": r["missing_samples"], "numbered_paragraphs": 0,
+                "label_misplaced": 0, "track_revisions_setting": None,
+                "pdf_format": r["pdf_format"], "_numbered": []}
     if kind == "docx":
         if revision_scan is None:
             revision_scan = docx_revisions.ensure_no_tracked_changes(src)
@@ -438,7 +687,7 @@ def check_one(src: Path, md: Path, revision_scan=None):
         "missing_samples": [m[:60] for m in missing[:10]],
         "numbered_paragraphs": len(numbered), "label_misplaced": misplaced,
         "track_revisions_setting": revision_scan.track_revisions if kind == "docx" else None,
-        "_numbered": numbered,
+        "pdf_format": None, "_numbered": numbered,
     }
 
 
@@ -469,7 +718,7 @@ def _num_present(raw: str, coord: str, v: str) -> bool:
     return any(abs(n - want) < 1e-9 * max(1.0, abs(want)) for n in nums)
 
 
-# ------------------------------------------------------------ PDF照合（--pdf）
+# ------------------------------------------------------------ PDF照合（--pdf。Office の描画照合。pdf 形式は pdftotext との参考照合）
 # LibreOffice でレンダリングした描画文字を第二の正解にする（DESIGN.md「PDF照合」）。
 # soffice / pdftotext が無ければスキップし理由を結果に書く（黙って合格にしない）。合否(終了コード)には使わない。
 PDF_TIMEOUT_SEC = 180
@@ -551,7 +800,42 @@ def pdf_compare(pdf_text, numbered, md_text):
     }
 
 
+def poppler_compare(src, md_path, timeout=PDF_TIMEOUT_SEC):
+    """pdf 形式の --pdf: pdftotext（第三の抽出器）との文字多重集合の差。参考値で合否に使わない。
+
+    クリッピング・ページ外・不可視文字の扱いが抽出器で違うため、差が出ること自体は
+    変換器の誤りではない（実物では pdftotext の方が少ない例があった）。
+    """
+    import subprocess
+    _, pdftotext = pdf_tools()
+    if not pdftotext:
+        return {"status": "skipped", "reason": "pdftotext が見つからないためスキップ（poppler のある環境で --pdf を再実行）"}
+    try:
+        r = subprocess.run([pdftotext, "-enc", "UTF-8", str(src), "-"],
+                           capture_output=True, timeout=timeout, check=False)
+    except subprocess.TimeoutExpired:
+        return {"status": "skipped", "reason": f"pdftotext が {timeout} 秒でタイムアウト"}
+    if r.returncode != 0:
+        return {"status": "skipped", "reason": f"pdftotext が失敗 (rc={r.returncode}): {r.stderr.decode('utf-8', 'replace')[:200]}"}
+    pop = r.stdout.decode("utf-8", "replace").split("\f")
+    md_pages = _pdf_md_pages(md_path.read_text(encoding="utf-8"))
+    only_pop = only_md = 0
+    diff_pages = []
+    for i in sorted(set(md_pages) | set(range(1, len(pop) + 1))):
+        a = _pdf_chars(pop[i - 1] if i - 1 < len(pop) else "")
+        b = _pdf_chars(md_pages.get(i, ""))
+        if a - b or b - a:
+            diff_pages.append(i)
+        only_pop += sum((a - b).values())
+        only_md += sum((b - a).values())
+    return {"status": "ok", "poppler": {"chars_only_in_pdftotext": only_pop,
+                                        "chars_only_in_md": only_md, "diff_pages": diff_pages[:20],
+                                        "note": "参考値。クリッピング等の扱いの差を含み、合否には使わない"}}
+
+
 def pdf_check(src, md_path, numbered, timeout=PDF_TIMEOUT_SEC):
+    if src.suffix.lower() == ".pdf":   # pdf 形式を LibreOffice で描画し直さない
+        return poppler_compare(src, md_path, timeout)
     text, reason = render_pdf_text(src, timeout)
     if text is None:
         return {"status": "skipped", "reason": reason}
@@ -562,6 +846,10 @@ def _print_pdf(r):
     pdf = r.get("pdf", {})
     if pdf.get("status") == "skipped":
         print(f"    PDF照合: スキップ — {pdf['reason']}")
+    elif pdf.get("status") == "ok" and "poppler" in pdf:
+        q = pdf["poppler"]
+        print(f"    pdftotext照合（参考値）: pdftotextのみ {q['chars_only_in_pdftotext']}字 / "
+              f"MDのみ {q['chars_only_in_md']}字 / 差のあるページ {q['diff_pages']}")
     elif pdf.get("status") == "ok":
         nb, po = pdf["numbering"], pdf["pdf_only"]
         rate = "対象なし" if nb["checked"] == 0 else f"{nb['matched']}/{nb['checked']} ({nb['match_pct']}%)"
@@ -580,13 +868,13 @@ def main(argv=None, prog=None) -> int:
     1件の失敗で残りを落とさない。終了コード: 0=欠落・余分・失敗なし /
     1=欠落・余分・MDなし・未確定の変更履歴・読めない資料のいずれかあり / 2=使い方・入力の誤り。
     """
-    ap = argparse.ArgumentParser(prog=prog, description="元XMLを独立に走査して、忠実MDの欠落・余分を数える")
+    ap = argparse.ArgumentParser(prog=prog, description="元資料を独立に走査して、忠実MDの欠落・余分を数える（pdf はページ単位の文字多重集合）")
     ap.add_argument("--src", type=Path, default=ROOT / "sample", help="入力フォルダまたは単一ファイル")
     ap.add_argument("--md", type=Path, default=ROOT / "md", help="変換結果のフォルダ（構造を保った出力）")
     ap.add_argument("--no-recursive", action="store_true", help="直下のみ（変換時と同じ指定にすること）")
     ap.add_argument("--json", type=Path, default=None)
     ap.add_argument("--pdf", action="store_true",
-                    help="soffice+pdftotext で描画文字と照合（無ければスキップし理由を記録）")
+                    help="Office 資料は soffice+pdftotext の描画文字と照合。pdf 形式は pdftotext との差を参考値で出す")
     ap.add_argument("--pdf-timeout", type=int, default=PDF_TIMEOUT_SEC)
     args = ap.parse_args(argv)
     if not args.src.exists():
@@ -621,12 +909,32 @@ def main(argv=None, prog=None) -> int:
                                  "stale_output_present": stale})
                 rc = 1
                 continue
+        pdf_reader = None
+        if e.ext == ".pdf":
+            try:   # MDの有無より先にパスワードで止める（古いMDの欠落0も、MDなしの理由不明も防ぐ）
+                pdf_reader = _pdf_reader(e.path)
+            except (PdfPasswordError, PdfLimitError, PdfNoPagesError) as ex:
+                status = {PdfPasswordError: "password_protected", PdfLimitError: "limit_exceeded",
+                          PdfNoPagesError: "no_pages"}[type(ex)]
+                problems.append({"file": e.rel, "status": status, "error": str(ex),
+                                 "stale_output_present": md.exists()})
+                rc = 1
+                continue
+            except Exception as ex:   # 壊れた PDF。古いMDが残っていても今回の結果ではない
+                problems.append({"file": e.rel, "status": "error", "error": f"{type(ex).__name__}: {ex}",
+                                 "stale_output_present": md.exists()})
+                rc = 1
+                continue
         if not md.exists():
             problems.append({"file": e.rel, "status": "missing_md", "error": f"変換MDがありません: {md}"})
             rc = 1
             continue
         try:
-            r = check_one(e.path, md, revision_scan)
+            r = check_one(e.path, md, revision_scan, pdf_reader)
+        except PdfNoTextError as ex:
+            problems.append({"file": e.rel, "status": "no_text_layer", "error": str(ex)})
+            rc = 1
+            continue
         except Exception as ex:   # 壊れた資料1件で残りの検証を落とさない
             problems.append({"file": e.rel, "status": "error", "error": f"{type(ex).__name__}: {ex}"})
             rc = 1
@@ -635,7 +943,7 @@ def main(argv=None, prog=None) -> int:
         numbered = r.pop("_numbered")
         r["pdf"] = pdf_check(e.path, md, numbered, args.pdf_timeout) if args.pdf else {"status": "not_requested"}
         results.append(r)
-        if r["missing"] or r["residue_chars"] or r["label_misplaced"]:
+        if r["missing"] or r["residue_chars"] or r["label_misplaced"] or (r.get("pdf_format") or {}).get("aux_missing"):
             rc = 1
     print(f"{'資料':<28}{'断片':>6}{'一致':>6}{'欠落':>5}{'率%':>8}{'順序逆転':>8}{'変換器行':>8}{'余分字':>7}{'採番':>6}")
     for r in results:
@@ -645,6 +953,11 @@ def main(argv=None, prog=None) -> int:
             print(f"    欠落: {m}")
         if r["residue_chars"]:
             print(f"    余分(原文・構文に由来しない)文字: {r['residue_sample']!r}")
+        if (r.get("pdf_format") or {}).get("aux_missing"):
+            print(f"    補助テキストの欠落: {r['pdf_format']['aux_missing']}/{r['pdf_format']['aux_fragments']}件 "
+                  f"{r['pdf_format']['aux_missing_samples']}")
+        if (r.get("pdf_format") or {}).get("unmapped_in_md"):
+            print(f"    対応付けられない文字（U+FFFD）: {r['pdf_format']['unmapped_in_md']}字")
         if r["label_misplaced"]:
             print(f"    申告位置に無い採番ラベル: {r['label_misplaced']}")
         if r.get("track_revisions_setting"):
@@ -656,7 +969,7 @@ def main(argv=None, prog=None) -> int:
     if pngs:
         print(f"画像 {len(pngs)}件は転記のため検証対象外: " + ", ".join(pngs))
     forge_tree.print_skipped(entries)
-    print("pptxの読み順の正しさは検証できない。")
+    print("pptxの読み順の正しさは検証できない。pdf の断片はページ単位の文字多重集合で、読み順・座標は保証しない。")
     print("採番ラベルは出所コメントの申告どおりの位置にあるものを余分字から除いている（採番の正しさは --pdf で確認）。")
     if not args.pdf:
         print("PDF照合は未実行（--pdf で実行。soffice と pdftotext が必要）。")

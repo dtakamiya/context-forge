@@ -121,6 +121,86 @@
       "unreferenced_pictures": 0
     }
   },
+  "loan-guide.pdf": {
+    "pages_without_text": {
+      "count": 0,
+      "method": "テキスト層の文字（空白以外）が無いページ数（白紙・スキャン・全面画像・輪郭化。全ページなら変換自体を no_text_layer の失敗にする）。OCR はしていない",
+      "pages": [],
+      "total_pages": 3
+    },
+    "unmapped_chars": {
+      "count": 0,
+      "method": "ToUnicode 等で Unicode に対応付けられず U+FFFD で出した文字数（フォント別）。検証の文字多重集合からも U+FFFD は除くため、この数が正しさの上限を決める",
+      "by_font": {},
+      "control_chars": 0,
+      "private_use_chars": 0
+    },
+    "image_transcripts": {
+      "count": 1,
+      "method": "転記ファイルが無い抽出画像（一意バイト列）の数。placements は配置数。抽出できなかった画像はここに埋めず unextracted_images に別に数える（内訳にだけあると count と標準出力の要約から消え、『喪失なし』に見えるため）。CMYK は RGB へ近似変換、SMask 等の合成はしない",
+      "placements": 1,
+      "unique_extracted": 1,
+      "unextracted": 0
+    },
+    "unextracted_images": {
+      "count": 0,
+      "method": "理由つきで抽出できなかった画像配置の数（JBIG2・JPEG2000・CCITT・マスク・色空間の再現が保証できないもの・画像1件の画素/バイト数上限超過等）。上限超過でも資料全体は失敗にせず、その画像だけ未抽出にする。画像内の文字は転記の足場ごと無い（別ツールでの抽出や目視が要る）",
+      "reasons": {}
+    },
+    "vector_graphics": {
+      "count": 8,
+      "method": "ベクタ描画（線・矩形・曲線。罫線・矢印・枠を含む）の数。再現していないので、表の格子やフローの矢印の関係は MD に無い（座標つき描画行と画像転記で補う）",
+      "by_kind": {
+        "rect": 1,
+        "line": 7
+      }
+    },
+    "hidden_or_offpage_chars": {
+      "count": 33,
+      "method": "参考: 白文字・不可視（Tr 3）・ページ外の文字の合計（重複あり。MD にはタグつきで出力済み。クリッピング・レイヤーの表示状態・重なりは解釈していないため、見えていない文字は他にもありうる）",
+      "white": 14,
+      "invisible": 19,
+      "outside": 0,
+      "vertical": 6,
+      "rotated": 6
+    },
+    "annotation_appearances": {
+      "count": 0,
+      "method": "見た目（AP）を持つ注釈の数。Contents 等は出力済みだが、AP の中の文字・スタンプはページ本文に無く未出力。annotations / links / outlines / fields は出力済み件数",
+      "annotations": 2,
+      "links": 1,
+      "outlines": 2,
+      "fields": 1
+    },
+    "attachments": {
+      "count": 0,
+      "method": "埋め込みファイルの数（名前・バイト数のみ記録し、展開していない）",
+      "files": []
+    },
+    "scripts_and_actions": {
+      "count": 0,
+      "method": "JavaScript と自動実行アクション（OpenAction/AA）の数（実行していない）",
+      "javascript": 0,
+      "actions": 0,
+      "xfa": false,
+      "signatures": 0,
+      "layers": 0,
+      "xmp": false,
+      "struct_tree": false
+    },
+    "parse_warnings": {
+      "count": 0,
+      "method": "抽出ライブラリの警告と、構造（注釈等）を読めなかった部分の数。多い資料は抽出が部分的に壊れている可能性がある",
+      "examples": []
+    },
+    "reading_order": {
+      "count": 0,
+      "method": "数えられない喪失の明記: 読み順は幾何の近似（多段組みは行ごとに混ざる）、段落・表のセル・見出し・ヘッダー/フッターの区別、書式（フォント名・太字・色の意味）、タグ付き構造ツリーの順序は写していない。0 は『喪失なし』ではない",
+      "chars": 321,
+      "lines": 23,
+      "encrypted_empty_password": false
+    }
+  },
   "loan-ledger.xlsx": {
     "images": {
       "count": 0,

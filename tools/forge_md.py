@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""忠実MD化: docx / xlsx / pptx / 画像転記 -> 出力先に資料1つ=MD1つ。
+"""忠実MD化: docx / xlsx / pptx / pdf / 画像転記 -> 出力先に資料1つ=MD1つ。
 
 入口は context-forge convert（tools/context_forge.py）。このスクリプトの直接実行も同じ。
   python3 tools/forge_md.py [--src sample] [--out md] [--no-recursive] [--no-images]
@@ -22,6 +22,9 @@
   大文字小文字・Unicode正規化だけ違う名前は出力衝突として両方を失敗に数える
   （スライド画像名の衝突もこれに含まれる。黙って上書きしない）。
   pptx 内の画像（p:pic）は MD と同じフォルダの media/<資料名>/ に抽出する。
+- pdf はページ単位の座標つき描画行（tools/forge/pdf_md.py）。パスワードが要るものは
+  password_protected、全ページにテキスト層が無いもの（スキャン等）は MD（抽出できる画像があれば画像も）と
+  喪失レポートを書いた上で no_text_layer の失敗に数える（空 MD で成功にしない）。
 - 単独の .png は転記ファイル（<out>/<相対パス>.transcript.md、無ければ資料の隣の
   <資料名>.transcript.md）を取り込む。無ければ未変換と明記する。
 - 喪失レポート: <out>/_loss.json（鍵は相対パス）と標準出力の要約（MD本文には入れない）。
@@ -38,7 +41,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import docx_revisions  # noqa: E402
 import forge_tree  # noqa: E402
-from forge import docx_md, loss, pptx_md, xlsx_md  # noqa: E402
+from forge import docx_md, loss, pdf_md, pptx_md, xlsx_md  # noqa: E402
 from forge.markup import front_matter, note, src  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -61,12 +64,12 @@ def convert_image(path: Path, transcript: Path = None) -> str:
 
 
 def main(argv=None, prog=None) -> int:
-    ap = argparse.ArgumentParser(prog=prog, description="業務資料（docx/xlsx/pptx/png）を資料のまま Markdown にする")
+    ap = argparse.ArgumentParser(prog=prog, description="業務資料（docx/xlsx/pptx/pdf/png）を資料のまま Markdown にする")
     ap.add_argument("--src", type=Path, default=ROOT / "sample", help="入力フォルダまたは単一ファイル")
     ap.add_argument("--out", type=Path, default=ROOT / "md", help="出力フォルダ（フォルダ構造を保って書く）")
     ap.add_argument("--no-recursive", action="store_true", help="直下のみ（既定はサブフォルダまで再帰）")
     ap.add_argument("--images", action="store_true", help="互換用（既定で画像化する）")
-    ap.add_argument("--no-images", action="store_true", help="スライド画像化をしない")
+    ap.add_argument("--no-images", action="store_true", help="スライド画像化（LibreOffice 描画）をしない。pptx/pdf 内の埋め込み画像の抽出・復号は止めない")
     ap.add_argument("--fail-fast", action="store_true", help="最初の変換失敗で止める（既定は残りを続行）")
     ap.add_argument("--transcript", type=Path, default=None,
                     help="単独画像の転記ファイルを明示する（転記の無い png が1件のときだけ）")
@@ -118,6 +121,8 @@ def main(argv=None, prog=None) -> int:
                 text, stats = pptx_md.convert_with_stats(
                     e.path, None if args.no_images else dest.parent / pptx_md.IMG_REL_DIR,
                     dest.parent / "media" / e.path.name)
+            elif e.ext == ".pdf":
+                text, stats = pdf_md.convert_with_stats(e.path, dest.parent / "media" / e.path.name)
             else:   # .png
                 text = convert_image(e.path, transcript_for(e) or args.transcript)
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -135,8 +140,41 @@ def main(argv=None, prog=None) -> int:
             if args.fail_fast:
                 break
             continue
+        except pdf_md.PasswordProtectedError as ex:
+            stale = dest.exists()
+            failed.append({"file": e.rel, "status": "password_protected",
+                           "error": str(ex) + ("既存の出力MDが残っていますが今回の変換結果では"
+                                               "ありません（使わないこと）。" if stale else ""),
+                           "stale_output_present": stale})
+            print(f"失敗: {e.rel}: {failed[-1]['error']}", file=sys.stderr)
+            if args.fail_fast:
+                break
+            continue
         except Exception as ex:   # 壊れた資料1件で残りを落とさない。理由は報告に残す
-            failed.append({"file": e.rel, "error": f"{type(ex).__name__}: {ex}"})
+            stale = dest.exists()   # 壊れた PDF・上限超過・0ページ等でも、古いMDを今回の結果に見せない
+            failed.append({"file": e.rel, "error": f"{type(ex).__name__}: {ex}"
+                           + ("既存の出力MDが残っていますが今回の変換結果ではありません"
+                              "（使わないこと）。" if stale else ""),
+                           "stale_output_present": stale})
+            print(f"失敗: {e.rel}: {failed[-1]['error']}", file=sys.stderr)
+            if args.fail_fast:
+                break
+            continue
+        if e.ext == ".pdf" and stats is not None and stats.no_text_layer:
+            # MD・喪失レポート（と抽出できる画像）は転記の足場として書くが、本文は写せていないので失敗
+            if items is not None:
+                losses[e.rel] = items
+            n_extracted = len({r["extracted"] for r in stats.images if r["extracted"]})
+            n_unextracted = sum(1 for r in stats.images if r["reason"])
+            images_note = (f"MD と抽出画像{n_extracted}件は書きました" if n_extracted else
+                           "MD は書きました（抽出画像は無し）")
+            if n_unextracted:
+                images_note += f"（未抽出の画像配置{n_unextracted}件は喪失レポート参照）"
+            failed.append({"file": e.rel, "status": "no_text_layer",
+                           "error": f"全{stats.pages}ページにテキスト層の文字がありません（スキャン等）。"
+                                    + images_note + "が本文の文字起こしではありません。"
+                                    "画像転記か OCR 済みの写しが要ります（白紙なら写すものが無いだけです）。"})
+            print(f"{e.rel} -> {dest}（テキスト層なし）", file=sys.stderr)
             print(f"失敗: {e.rel}: {failed[-1]['error']}", file=sys.stderr)
             if args.fail_fast:
                 break

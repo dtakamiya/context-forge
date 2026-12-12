@@ -1049,7 +1049,7 @@ def _tree(d):
     shutil.copy(SAMPLE / "flow.png", src / "業務" / "図.png")
     (src / "壊れた.docx").write_bytes(b"not a zip")
     (src / "旧版.doc").write_bytes(b"x")
-    (src / "資料.pdf").write_bytes(b"x")
+    (src / "資料.jpg").write_bytes(b"x")
     (src / "~$要件.docx").write_bytes(b"x")
     (src / "._台帳.xlsx").write_bytes(b"x")
     (src / ".git" / "中身.docx").write_bytes(b"x")
@@ -1076,7 +1076,7 @@ def test_cli_recursive_tree_same_name_skips_and_failure():
         assert list((out / "業務" / "詳細" / "media" / "フロー.pptx").glob("*.png"))  # メディアも資料のフォルダへ
         assert "転記ファイルが無いため未変換" in (out / "業務" / "図.png.md").read_text(encoding="utf-8")
         reasons = {x["file"]: x["reason"] for x in rep["skipped"]}
-        assert "未対応" in reasons["旧版.doc"] and "未対応" in reasons["資料.pdf"]
+        assert "未対応" in reasons["旧版.doc"] and "未対応" in reasons["資料.jpg"]
         assert "一時ファイル" in reasons["~$要件.docx"] and "隠し" in reasons["._台帳.xlsx"]
         assert "隠しフォルダ" in reasons[".git"] and ".git/中身.docx" not in reasons   # 中に入らない
         assert "空フォルダ" in reasons["空"]
@@ -1361,6 +1361,309 @@ def test_verify_tracked_docx_never_passes_with_stale_or_missing_md():
         assert res["c履歴MDなし.docx"]["status"] == "tracked_changes"   # MDなしではなく理由を言う
         assert res["c履歴MDなし.docx"]["tracked_changes"]["counts"] == {"w:del": 1}
 
+
+# ---------------------------------------------------------------- pdf
+def test_pdf_sample_drawing_lines_and_structure():
+    from forge import loss, pdf_md
+    with tempfile.TemporaryDirectory() as d:
+        media = Path(d) / "media" / "loan-guide.pdf"
+        md, stats = pdf_md.convert_with_stats(SAMPLE / "loan-guide.pdf", media)
+        assert stats.pages == 3 and not stats.no_text_layer
+        # ヘッダー・ページ番号も描画行として落とさない。表はセル構造を捏造せず座標つき断片
+        assert "社内備品貸出ガイド（架空）" in md and "| [x=290.0-299.0 9pt] 1" in md
+        assert "[x=70.0-94.0 12pt] 区分 | [x=190.0-214.0 12pt] 期間" in md
+        assert "| 区分 |" not in md                      # GFM 表にしていない
+        # 多段組みは行ごとに混ざる（限界の実証。座標は残る）
+        assert "左段の一行目。 | [x=320.0-404.0 12pt] 右段の一行目。" in md
+        assert "12pt 白文字] 【白文字】" in md and "12pt 不可視] 【不可視】" in md
+        assert "- 縦書き x=" in md and "縦書きの注記" in md
+        assert "- 回転90度 " in md and "回転した注記" in md
+        # 補助テキスト: 文書情報・しおり・注釈・リンク・フォーム
+        for x in ("> 社内備品貸出ガイド（架空）", "しおり 深さ1 行き先=ページ2",
+                  "> 閾値は未確定。部門長に確認すること。", "> https://example.invalid/loan",
+                  "> 申請者名", "> 架空 花子"):
+            assert x in md, x
+        imgs = list(media.glob("*.png"))
+        assert len(imgs) == 1 and "転記 未了" in md
+        rep = loss.report(SAMPLE / "loan-guide.pdf", stats)
+        assert rep["image_transcripts"]["count"] == 1 and rep["vector_graphics"]["count"] == 8
+        assert rep["pages_without_text"]["count"] == 0 and rep["unmapped_chars"]["count"] == 0
+        # 転記を書いて再変換すると喪失へ反映され、正本には転記本文が入らない
+        (media / (imgs[0].stem + ".transcript.md")).write_text("転記本文マーカー\n", encoding="utf-8")
+        md2, stats2 = pdf_md.convert_with_stats(SAMPLE / "loan-guide.pdf", media)
+        assert "転記 済み" in md2 and "転記本文マーカー" not in md2
+        assert loss.report(SAMPLE / "loan-guide.pdf", stats2)["image_transcripts"]["count"] == 0
+
+
+def test_pdf_verify_multiset_detects_missing_extra_and_aux():
+    from forge import pdf_md
+    with tempfile.TemporaryDirectory() as d:
+        md = Path(d) / "a.pdf.md"
+        text = pdf_md.convert(SAMPLE / "loan-guide.pdf")
+        md.write_text(text, encoding="utf-8")
+        r = vf.check_one(SAMPLE / "loan-guide.pdf", md)
+        assert r["missing"] == 0 and r["residue_chars"] == 0 and r["pdf_format"]["aux_missing"] == 0, r
+        assert r["fragments"] > 300 and r["pdf_format"]["pages"] == 3
+        # 描画行の文字を1つ消す・足すと、ページ単位で検出する
+        md.write_text(text.replace("申請者は備品を検索し", "申請者は備品を検索", 1), encoding="utf-8")
+        r = vf.check_one(SAMPLE / "loan-guide.pdf", md)
+        assert r["missing"] == 1 and r["pdf_format"]["per_page_diff"][0]["page"] == 1
+        md.write_text(text.replace("申請者は備品を", "申請者は備品をX", 1), encoding="utf-8")
+        assert vf.check_one(SAMPLE / "loan-guide.pdf", md)["residue_chars"] == 1
+        # 別ページへ移しても検出する（同じページ内の入れ替えは見えないのが定義）
+        moved = text.replace("通常貸出", "", 1).replace("3. 申請欄", "3. 申請欄通常貸出", 1)
+        md.write_text(moved, encoding="utf-8")
+        r = vf.check_one(SAMPLE / "loan-guide.pdf", md)
+        assert r["missing"] == 4 and r["residue_chars"] == 4
+        # 注釈本文の書き落としは補助テキストで検出する
+        md.write_text(text.replace("> 閾値は未確定。部門長に確認すること。\n", ""), encoding="utf-8")
+        assert vf.check_one(SAMPLE / "loan-guide.pdf", md)["pdf_format"]["aux_missing"] == 1
+
+
+def test_pdf_scan_password_broken_and_cli():
+    import context_forge
+    import json
+    import make_sample_pdf
+    from pypdf import PdfWriter
+    with tempfile.TemporaryDirectory() as d:
+        src, out = Path(d) / "src", Path(d) / "out"
+        (src / "子").mkdir(parents=True)
+        make_sample_pdf.make_simple(src / "本文.pdf")
+        make_sample_pdf.make_simple(src / "子" / "本文.pdf", "別フォルダの同名。")
+        make_sample_pdf.make_scan(src / "スキャン.pdf")
+        (src / "壊れた.pdf").write_bytes(b"%PDF-1.7 not really a pdf")
+        w = PdfWriter(clone_from=str(SAMPLE / "loan-guide.pdf"))
+        w.encrypt(user_password="secret")
+        w.write(str(src / "鍵付き.pdf"))
+        w = PdfWriter(clone_from=str(SAMPLE / "loan-guide.pdf"))
+        w.encrypt(user_password="", owner_password="owner")
+        w.write(str(src / "空パスワード.pdf"))
+        (out).mkdir()
+        (out / "鍵付き.pdf.md").write_text("古い出力\n", encoding="utf-8")
+        assert context_forge.main(["convert", "--src", str(src), "--out", str(out)]) == 1
+        rep = json.loads((out / "_convert-report.json").read_text(encoding="utf-8"))
+        failed = {f["file"]: f for f in rep["failed"]}
+        assert set(rep["converted"]) == {"本文.pdf", "子/本文.pdf", "空パスワード.pdf"}
+        assert failed["スキャン.pdf"]["status"] == "no_text_layer"
+        assert failed["鍵付き.pdf"]["status"] == "password_protected"
+        assert failed["鍵付き.pdf"]["stale_output_present"] is True
+        assert "status" not in failed["壊れた.pdf"]       # 壊れた1件で残りは続行済み
+        # スキャンは MD・画像・喪失レポートが転記の足場として残るが、成功には数えない
+        scan_md = (out / "スキャン.pdf.md").read_text(encoding="utf-8")
+        assert "テキスト層の文字は無い" in scan_md and list((out / "media" / "スキャン.pdf").glob("*.png"))
+        losses = json.loads((out / "_loss.json").read_text(encoding="utf-8"))
+        assert losses["スキャン.pdf"]["pages_without_text"]["count"] == 1
+        assert "空パスワードで開けた" in (out / "空パスワード.pdf.md").read_text(encoding="utf-8")
+        # 検証: 古いMDがあってもパスワードで止まり、スキャンは欠落0にならない
+        assert context_forge.main(["verify", "--src", str(src), "--md", str(out)]) == 1
+        res = {r["file"]: r for r in json.loads((out / "_fidelity.json").read_text(encoding="utf-8"))}
+        assert res["鍵付き.pdf"]["status"] == "password_protected" and "missing" not in res["鍵付き.pdf"]
+        assert res["スキャン.pdf"]["status"] == "no_text_layer"
+        assert res["本文.pdf"]["missing"] == 0 and res["子/本文.pdf"]["missing"] == 0
+        assert res["空パスワード.pdf"]["missing"] == 0 and res["空パスワード.pdf"]["residue_chars"] == 0
+
+
+def test_pdf_unmapped_chars_and_limits():
+    import make_sample_pdf
+    from forge import loss, pdf_md
+    with tempfile.TemporaryDirectory() as d:
+        p = make_sample_pdf.make_simple(Path(d) / "no-tu.pdf", "架空の本文です。", to_unicode=False)
+        text, stats = pdf_md.convert_with_stats(p)
+        assert "�" * 8 in text and sum(stats.undefined.values()) == 8
+        assert loss.report(p, stats)["unmapped_chars"]["count"] == 8
+        md = Path(d) / "no-tu.pdf.md"
+        md.write_text(text, encoding="utf-8")
+        r = vf.check_one(p, md)      # pypdf が読める分は欠落として表に出る（黙って合格にしない）
+        assert r["pdf_format"]["unmapped_in_md"] == 8 and r["missing"] == 8
+        orig = pdf_md.MAX_PAGES
+        pdf_md.MAX_PAGES = 2
+        try:
+            try:
+                pdf_md.convert(SAMPLE / "loan-guide.pdf")
+                raise AssertionError("上限超過が通った")
+            except pdf_md.PdfLimitError:
+                pass
+        finally:
+            pdf_md.MAX_PAGES = orig
+
+
+def test_pdf_poppler_oracle_is_reference_only():
+    # --pdf は pdf 形式では LibreOffice を通さず pdftotext との差（無ければ理由つきスキップ）
+    with tempfile.TemporaryDirectory() as d:
+        from forge import pdf_md
+        md = Path(d) / "a.pdf.md"
+        md.write_text(pdf_md.convert(SAMPLE / "loan-guide.pdf"), encoding="utf-8")
+        r = vf.pdf_check(SAMPLE / "loan-guide.pdf", md, [])
+        assert r["status"] in ("ok", "skipped")
+        if r["status"] == "ok":
+            assert "poppler" in r and "numbering" not in r
+        else:
+            assert "pdftotext" in r["reason"]
+
+
+def test_pdf_attachment_and_javascript_not_executed_or_extracted():
+    from forge import pdf_md
+    from pypdf import PdfWriter
+    with tempfile.TemporaryDirectory() as d:
+        w = PdfWriter(clone_from=str(SAMPLE / "loan-guide.pdf"))
+        w.add_attachment("架空メモ.txt", b"attachment body marker")
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            w.add_js("app.alert('x')")
+        p = Path(d) / "att.pdf"
+        w.write(str(p))
+        text, stats = pdf_md.convert_with_stats(p, Path(d) / "media")
+        assert [a["name"] for a in stats.attachments] == ["架空メモ.txt"]
+        assert stats.javascript + stats.actions >= 1
+        assert "attachment body marker" not in text and "展開していない" in text
+        md = Path(d) / "att.pdf.md"
+        md.write_text(text, encoding="utf-8")
+        assert vf.check_one(p, md)["pdf_format"]["aux_missing"] == 0
+
+
+def test_pdf_syntax_chars_and_rotated_page():
+    import make_sample_pdf
+    from forge import pdf_md
+    from pypdf import PdfWriter
+    with tempfile.TemporaryDirectory() as d:
+        p = make_sample_pdf.make_simple(Path(d) / "syn.pdf", "a|b\\c<br>d [x=1] <!-- e")
+        md = Path(d) / "syn.pdf.md"
+        md.write_text(pdf_md.convert(p), encoding="utf-8")
+        r = vf.check_one(p, md)
+        assert r["missing"] == 0 and r["residue_chars"] == 0, r
+        w = PdfWriter(clone_from=str(SAMPLE / "loan-guide.pdf"))
+        for page in w.pages:
+            page.rotate(90)
+        rot = Path(d) / "rot.pdf"
+        w.write(str(rot))
+        text, stats = pdf_md.convert_with_stats(rot)
+        assert "回転 90度" in text and stats.rotated_chars > 300
+        assert "区分" in text and "期間" in text       # 回転行でも断片に分ける
+        md.write_text(text, encoding="utf-8")
+        r = vf.check_one(rot, md)
+        assert r["missing"] == 0 and r["residue_chars"] == 0, r
+
+
+def test_pdf_verify_detects_unmarked_additions_outside_drawing_lines():
+    # 独立検証の再現: 描画行外の無印追加・捏造注釈・注釈行の重複が欠落0・余分0で通っていた
+    import context_forge
+    from forge import pdf_md
+    with tempfile.TemporaryDirectory() as d:
+        src, out = Path(d) / "src", Path(d) / "out"
+        src.mkdir(); out.mkdir()
+        (src / "a.pdf").write_bytes((SAMPLE / "loan-guide.pdf").read_bytes())
+        md = out / "a.pdf.md"
+        text = pdf_md.convert(src / "a.pdf")
+        for added in ("捏造された承認条件は不要である。\n",          # 無印の追加
+                      "> 捏造された注釈\n",                            # 原文引用の形の捏造
+                      "> 閾値は未確定。部門長に確認すること。\n",      # 注釈行の重複
+                      "- y=1.0-2.0: [x=1.0-2.0 12pt] 捏造の描画行\n"):  # 描画行節の外の描画行風
+            md.write_text(text + added, encoding="utf-8")
+            r = vf.check_one(src / "a.pdf", md)
+            assert r["missing"] == 0 and r["residue_chars"] > 0, (added, r)
+            assert r["pdf_format"]["aux_residue_chars"] == r["residue_chars"]
+            assert context_forge.main(["verify", "--src", str(src), "--md", str(out)]) == 1
+        md.write_text(text, encoding="utf-8")   # 正本そのものは誤余分なし
+        assert vf.check_one(src / "a.pdf", md)["residue_chars"] == 0
+        assert context_forge.main(["verify", "--src", str(src), "--md", str(out)]) == 0
+
+
+def test_pdf_aux_literal_br_pipe_and_comment_survive():
+    # 独立検証の再現: Title の literal <br> が改行印と混ざり、原文があるのに補助欠落1だった
+    from forge import pdf_md
+    from pypdf import PdfWriter
+    with tempfile.TemporaryDirectory() as d:
+        w = PdfWriter(clone_from=str(SAMPLE / "loan-guide.pdf"))
+        w.add_metadata({"/Title": "Title<br>literal and | pipe \\ back <!-- x --> > end\nsecond"})
+        p = Path(d) / "t.pdf"
+        w.write(str(p))
+        text = pdf_md.convert(p)
+        assert "> Title\\<br>literal and | pipe \\\\ back \\<!-- x --> > end<br>second" in text
+        md = Path(d) / "t.pdf.md"
+        md.write_text(text, encoding="utf-8")
+        r = vf.check_one(p, md)
+        assert r["missing"] == 0 and r["residue_chars"] == 0 and r["pdf_format"]["aux_missing"] == 0, r
+
+
+def _pdf_with_image(path, attrs, compress=False):
+    import make_sample_pdf
+    b = make_sample_pdf.PdfBuilder()
+    img = b.stream(b.reserve(), attrs, b"\x00" * 16, compress=compress)
+    ops = b.text(60, 750, 12, "架空の本文。") + b"q 100 0 0 100 60 600 cm /Im1 Do Q\n"
+    return make_sample_pdf._finish(b, path, [ops], image=img)[0]
+
+
+def test_pdf_unextracted_images_are_counted_loss_not_breakdown_only():
+    # 独立検証の再現: 未抽出だけの資料が image_transcripts.count=0 で「喪失なし」と出ていた
+    from forge import loss, pdf_md
+    with tempfile.TemporaryDirectory() as d:
+        p = _pdf_with_image(Path(d) / "ccitt.pdf",
+                            b"/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray "
+                            b"/BitsPerComponent 1 /Filter /CCITTFaxDecode")
+        _, stats = pdf_md.convert_with_stats(p, Path(d) / "media")
+        rep = loss.report(p, stats)
+        assert rep["image_transcripts"]["count"] == 0 and rep["unextracted_images"]["count"] == 1
+        assert "unextracted_images=1" in loss.summary_line("ccitt.pdf", rep)
+        assert "喪失なし" not in loss.summary_line("ccitt.pdf", rep)
+        # 画像1件の画素上限超過は資料全体の失敗ではなく、その画像だけ未抽出
+        big = _pdf_with_image(Path(d) / "big.pdf",
+                              b"/Type /XObject /Subtype /Image /Width 9000 /Height 8000 "
+                              b"/ColorSpace /DeviceRGB /BitsPerComponent 8", compress=True)
+        text, stats = pdf_md.convert_with_stats(big, Path(d) / "media2")
+        assert "架空の本文。" in text
+        assert loss.report(big, stats)["unextracted_images"]["count"] == 1
+        assert "画素数の上限超過" in stats.images[0]["reason"]
+
+
+def test_pdf_verify_limits_zero_pages_and_stale_outputs():
+    import context_forge
+    import json
+    from forge import pdf_md
+    from pypdf import PdfWriter
+    assert (vf.PDF_MAX_BYTES, vf.PDF_MAX_PAGES) == (pdf_md.MAX_BYTES, pdf_md.MAX_PAGES)  # 上限のずれ検出
+    with tempfile.TemporaryDirectory() as d:
+        src, out = Path(d) / "src", Path(d) / "out"
+        src.mkdir(); out.mkdir()
+        PdfWriter().write(str(src / "0頁.pdf"))
+        (src / "壊れた.pdf").write_bytes(b"%PDF-1.7 not really a pdf")
+        w = PdfWriter(); w.add_blank_page(595, 842); w.write(str(src / "白紙.pdf"))
+        for name in ("0頁.pdf", "壊れた.pdf"):
+            (out / (name + ".md")).write_text("古い出力\n", encoding="utf-8")
+        assert context_forge.main(["convert", "--src", str(src), "--out", str(out)]) == 1
+        rep = json.loads((out / "_convert-report.json").read_text(encoding="utf-8"))
+        failed = {f["file"]: f for f in rep["failed"]}
+        assert failed["0頁.pdf"]["stale_output_present"] is True
+        assert failed["壊れた.pdf"]["stale_output_present"] is True
+        assert "抽出画像は無し" in failed["白紙.pdf"]["error"]   # 白紙に「抽出画像は書きました」と言わない
+        assert context_forge.main(["verify", "--src", str(src), "--md", str(out)]) == 1
+        res = {r["file"]: r for r in json.loads((out / "_fidelity.json").read_text(encoding="utf-8"))}
+        assert res["0頁.pdf"]["status"] == "no_pages" and "coverage_pct" not in res["0頁.pdf"]
+        assert res["0頁.pdf"]["stale_output_present"] is True
+        assert res["壊れた.pdf"]["stale_output_present"] is True
+        # 検証側のサイズ・ページ数上限（変換器と同じ値。ここでは一時的に小さくして確認）
+        for attr, val in (("PDF_MAX_PAGES", 2), ("PDF_MAX_BYTES", 10)):
+            orig = getattr(vf, attr); setattr(vf, attr, val)
+            try:
+                try:
+                    vf._pdf_reader(SAMPLE / "loan-guide.pdf")
+                    raise AssertionError(f"{attr} の上限超過が通った")
+                except vf.PdfLimitError:
+                    pass
+            finally:
+                setattr(vf, attr, orig)
+
+
+def test_pdf_broken_existing_media_is_rewritten():
+    from forge import pdf_md
+    with tempfile.TemporaryDirectory() as d:
+        media = Path(d) / "media" / "loan-guide.pdf"
+        pdf_md.convert_with_stats(SAMPLE / "loan-guide.pdf", media)
+        img = list(media.glob("*.png"))[0]
+        good = img.read_bytes()
+        img.write_bytes(b"broken")
+        pdf_md.convert_with_stats(SAMPLE / "loan-guide.pdf", media)
+        assert img.read_bytes() == good   # ハッシュ名で存在しても中身が違えば書き直す
 
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]

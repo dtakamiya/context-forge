@@ -146,8 +146,8 @@ def _store(md: Media, data: bytes, media_dir: Path, rel_prefix: str):
         return
     media_dir.mkdir(parents=True, exist_ok=True)
     dest = media_dir / (md.sha16 + md.ext)
-    if not dest.exists():
-        dest.write_bytes(data)
+    if not dest.exists() or dest.read_bytes() != data:
+        dest.write_bytes(data)   # ハッシュ名でも中身が違えば（壊れた既存等）書き直す
     md.rel_path = f"{rel_prefix}{dest.name}"
     md.transcript_rel = f"{rel_prefix}{md.sha16}{TRANSCRIPT_SUFFIX}"
     tr = media_dir / (md.sha16 + TRANSCRIPT_SUFFIX)

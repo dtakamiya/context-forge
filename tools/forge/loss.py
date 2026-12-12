@@ -298,6 +298,79 @@ def xlsx(path: Path) -> Dict[str, dict]:
                               print_areas=sum(1 for d in book.defined_names if d["name"] == "_xlnm.Print_Area")),
     }
 
+
+# ------------------------------------------------------------------ pdf
+def pdf(stats) -> Dict[str, dict]:
+    """変換時の統計（pdf_md.PdfStats）から。数え方は各 method。"""
+    imgs = stats.images
+    extracted = {r["extracted"]: r for r in imgs if r["extracted"]}
+    return {
+        "pages_without_text": _item(
+            len(stats.textless_pages),
+            "テキスト層の文字（空白以外）が無いページ数（白紙・スキャン・全面画像・輪郭化。"
+            "全ページなら変換自体を no_text_layer の失敗にする）。OCR はしていない",
+            pages=stats.textless_pages, total_pages=stats.pages),
+        "unmapped_chars": _item(
+            sum(stats.undefined.values()),
+            "ToUnicode 等で Unicode に対応付けられず U+FFFD で出した文字数（フォント別）。"
+            "検証の文字多重集合からも U+FFFD は除くため、この数が正しさの上限を決める",
+            by_font=dict(stats.undefined), control_chars=stats.control_chars,
+            private_use_chars=stats.private_use_chars),
+        "image_transcripts": _item(
+            sum(1 for r in extracted.values() if r["transcribed"] is False),
+            "転記ファイルが無い抽出画像（一意バイト列）の数。placements は配置数。"
+            "抽出できなかった画像はここに埋めず unextracted_images に別に数える"
+            "（内訳にだけあると count と標準出力の要約から消え、『喪失なし』に見えるため）。"
+            "CMYK は RGB へ近似変換、SMask 等の合成はしない",
+            placements=len(imgs), unique_extracted=len(extracted),
+            unextracted=sum(1 for r in imgs if r["reason"])),
+        "unextracted_images": _item(
+            sum(1 for r in imgs if r["reason"]),
+            "理由つきで抽出できなかった画像配置の数（JBIG2・JPEG2000・CCITT・マスク・"
+            "色空間の再現が保証できないもの・画像1件の画素/バイト数上限超過等）。"
+            "上限超過でも資料全体は失敗にせず、その画像だけ未抽出にする。"
+            "画像内の文字は転記の足場ごと無い（別ツールでの抽出や目視が要る）",
+            reasons=dict(Counter(r["reason"] for r in imgs if r["reason"]))),
+        "vector_graphics": _item(
+            sum(stats.vectors.values()),
+            "ベクタ描画（線・矩形・曲線。罫線・矢印・枠を含む）の数。再現していないので、"
+            "表の格子やフローの矢印の関係は MD に無い（座標つき描画行と画像転記で補う）",
+            by_kind=dict(stats.vectors)),
+        "hidden_or_offpage_chars": _item(
+            stats.white_chars + stats.invisible_chars + stats.outside_chars,
+            "参考: 白文字・不可視（Tr 3）・ページ外の文字の合計（重複あり。MD にはタグつきで出力済み。"
+            "クリッピング・レイヤーの表示状態・重なりは解釈していないため、見えていない文字は他にもありうる）",
+            white=stats.white_chars, invisible=stats.invisible_chars, outside=stats.outside_chars,
+            vertical=stats.vertical_chars, rotated=stats.rotated_chars),
+        "annotation_appearances": _item(
+            stats.annotation_appearances,
+            "見た目（AP）を持つ注釈の数。Contents 等は出力済みだが、AP の中の文字・スタンプは"
+            "ページ本文に無く未出力。annotations / links / outlines / fields は出力済み件数",
+            annotations=stats.annotations, links=stats.links,
+            outlines=stats.outlines, fields=stats.fields),
+        "attachments": _item(
+            len(stats.attachments), "埋め込みファイルの数（名前・バイト数のみ記録し、展開していない）",
+            files=stats.attachments),
+        "scripts_and_actions": _item(
+            stats.javascript + stats.actions,
+            "JavaScript と自動実行アクション（OpenAction/AA）の数（実行していない）",
+            javascript=stats.javascript, actions=stats.actions, xfa=stats.xfa,
+            signatures=stats.signatures, layers=stats.layers, xmp=stats.xmp,
+            struct_tree=stats.struct_tree),
+        "parse_warnings": _item(
+            len(stats.parse_warnings) + len(stats.structure_errors),
+            "抽出ライブラリの警告と、構造（注釈等）を読めなかった部分の数。"
+            "多い資料は抽出が部分的に壊れている可能性がある",
+            examples=(stats.parse_warnings + stats.structure_errors)[:5]),
+        "reading_order": _item(
+            0, "数えられない喪失の明記: 読み順は幾何の近似（多段組みは行ごとに混ざる）、"
+            "段落・表のセル・見出し・ヘッダー/フッターの区別、書式（フォント名・太字・色の意味）、"
+            "タグ付き構造ツリーの順序は写していない。0 は『喪失なし』ではない",
+            chars=stats.chars, lines=stats.lines,
+            encrypted_empty_password=stats.encrypted_empty_password),
+    }
+
+
 def report(path: Path, stats=None) -> Optional[Dict[str, dict]]:
     ext = path.suffix.lower()
     if ext == ".docx":
@@ -306,6 +379,8 @@ def report(path: Path, stats=None) -> Optional[Dict[str, dict]]:
         return pptx(path, stats)
     if ext == ".xlsx":
         return xlsx(path)
+    if ext == ".pdf":
+        return pdf(stats)
     return None
 
 

@@ -11,7 +11,7 @@
     隠しファイル/フォルダ（. で始まる。AppleDouble ._、.git 等。フォルダは中に入らない）
     Office 一時ファイル（~$ で始まる）
     画像転記ファイル（*.transcript.md。変換の入力ではなく添え物）
-    未対応の拡張子（.doc/.xls/.ppt/.pdf/.jpg 等。対応は .docx/.xlsx/.pptx/.png）
+    未対応の拡張子（.doc/.xls/.ppt/.jpg 等。対応は .docx/.xlsx/.pptx/.pdf/.png）
     シンボリックリンク（フォルダは循環・範囲外参照の恐れがあるため辿らない。
       ファイルも、指定フォルダの外を黙って読まないため対象外にする）
     出力フォルダ自体（入力の中に出力がある場合。再帰が自分の出力を食わない）
@@ -25,7 +25,7 @@ import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
-SUPPORTED = (".docx", ".xlsx", ".pptx", ".png")
+SUPPORTED = (".docx", ".xlsx", ".pptx", ".pdf", ".png")
 TRANSCRIPT_SUFFIX = ".transcript.md"
 
 

@@ -1,6 +1,6 @@
 # context-forge — 業務資料の忠実MD化
 
-業務要件定義の資料（docx / xlsx / pptx / 画像）を、**資料のまま** Markdown にする。
+業務要件定義の資料（docx / xlsx / pptx / pdf / 画像）を、**資料のまま** Markdown にする。
 解釈・要約・言い換えはしない。システム要件定義はそのMDを元に別工程で行う。
 設計は [DESIGN.md](DESIGN.md)、限界と既知の不具合の正本は [docs/limitations.md](docs/limitations.md)
 （変更履歴ガードの範囲・pptxコメント等の未対応、信頼できない資料の扱いを含む。実資料の前に読む）。サンプルは完全な架空（社内備品貸出）で、実資料は使っていない。
@@ -29,6 +29,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python tools/make_sample_pptx.py     # 意地悪PPT -> sample/flow-deck.pptx
 .venv/bin/python tools/make_sample_xlsx_quirks.py  # 意地悪xlsx -> sample/loan-ledger.xlsx
 .venv/bin/python tools/make_sample_docx_numbering.py  # 採番・コメントの意地悪docx（手組みXML）-> sample/numbering.docx
+.venv/bin/python tools/make_sample_pdf.py             # 意地悪pdf（手組み。標準ライブラリのみ）-> sample/loan-guide.pdf
 ```
 
 `./context-forge` はリポジトリの `.venv` があればそれを使う。実体の
@@ -44,8 +45,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
   検証器も同じ走査（`tools/forge_tree.py`）を使うので、変換した範囲と検証する範囲は
   ずれない（抽出経路の独立性はそのまま）。`_loss.json` の鍵と `_fidelity.json` の
   `file` は相対パス（直下の資料は従来どおりの名前）。
-- **対象外は明示**: 未対応形式（`.doc`/`.xls`/`.ppt`/`.pdf`/`.jpg` 等。対応は
-  `.docx`/`.xlsx`/`.pptx`/`.png`）、隠しファイル・隠しフォルダ（中に入らない）、
+- **対象外は明示**: 未対応形式（`.doc`/`.xls`/`.ppt`/`.jpg` 等。対応は
+  `.docx`/`.xlsx`/`.pptx`/`.pdf`/`.png`）、隠しファイル・隠しフォルダ（中に入らない）、
   `~$` 一時ファイル、シンボリックリンク（循環・範囲外参照を避けるため辿らない）、
   転記ファイル、空フォルダを、理由つきで表示し `<出力>/_convert-report.json` に残す。
 - **失敗しても続行**: 壊れたファイルや未確定の変更履歴つき docx（下記）は1件の失敗として記録し、残りを変換して
@@ -83,7 +84,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 実走確認（2026-12-12）: 一時プロジェクトの `.claude/skills/` へコピーし、スキル名を
 明示しない依頼（資料フォルダとリポジトリ場所だけ提示）で Claude Code が発火し、
-合成資料6件（サブフォルダ含む docx/xlsx/pptx/png＋変更履歴つき docx＋未対応 PDF）を
+合成資料6件（サブフォルダ含む docx/xlsx/pptx/png＋変更履歴つき docx＋当時未対応だった PDF。PDF はその後対応）を
 変換4・失敗1（変更履歴ガード）・対象外1、検証3件欠落0・余分0、画像転記3点まで完走。
 スライド画像が無い環境では読みガイドを書かなかった。出力ツリーは CLI 直接実行と一致し、
 入力は不変更。報告の件数・非0喪失項目・限界の書き方はこの実走でスキル側を補強した。
@@ -98,10 +99,10 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 | `tools/forge_tree.py` | 対象ファイルの列挙（再帰・対象外の理由・出力衝突）。変換器・検証器・ガイドで共有 |
 | `tools/docx_revisions.py` | docx 変更履歴ガード（検出要素・走査パーツの正本）。変換器・検証器で共有 |
 | `skills/context-forge/` | Claude Code スキル（エージェント向け手順。グローバル設定へは未投入） |
-| `tools/forge_md.py`, `tools/forge/` | 忠実MD化（docx_md / docx_numbering / xlsx_md / xlsx_xml / pptx_md / pptx_model / pptx_geom / pptx_media / embedded / markup）と喪失レポート（loss） |
+| `tools/forge_md.py`, `tools/forge/` | 忠実MD化（docx_md / docx_numbering / xlsx_md / xlsx_xml / pptx_md / pptx_model / pptx_geom / pptx_media / pdf_md / embedded / markup）と喪失レポート（loss） |
 | `tools/forge_guide.py`, `docs/reading-guide.md` | 読みガイド雛形・図形id引用検証と、ガイド/画像転記の手順 |
-| `tools/verify_fidelity.py` | 元XMLを独立に走査する忠実度検証と PDF 照合（`--pdf`） |
-| `tools/make_sample*.py`, `sample/` | 架空サンプルと生成スクリプト（docx・pptx・xlsx の意地悪サンプルを含む） |
+| `tools/verify_fidelity.py` | 元資料を独立に走査する忠実度検証（pdf は pypdf の別経路）と描画照合（`--pdf`） |
+| `tools/make_sample*.py`, `sample/` | 架空サンプルと生成スクリプト（docx・pptx・xlsx・pdf の意地悪サンプルを含む） |
 | `md/` | 変換結果一式（`_fidelity.json` は検証結果、`_loss.json` は喪失レポート、`_convert-report.json` は変換/対象外/失敗の記録） |
 | `tests/test_forge.py` | 変換器・検証器のテスト（検証器が欠落/無印の追加を検出できることも確認） |
 | `legacy/structured-prototype/` | 旧・構造化試作（下記） |
@@ -113,7 +114,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 `ingest.py` の sample パスだけ移動に合わせて修正。`make_sample.py` と `sample/` は共用なので残置）。
 別工程でシステム要件を作るとき、`md/` を入力にしてこの構造化・確認キューの考え方を再利用できる。
 
-## 結果（2026-12-11、変換器 1.3、`verify_fidelity.py`）
+## 結果（2026-12-12 再確認。pdf 行は 2026-12-12 追加、変換器 1.3、`verify_fidelity.py`）
 
 | 資料 | 断片 | 欠落 | カバレッジ | 順序逆転 | 変換器の行 | 余分文字 | 採番段落 |
 |---|---|---|---|---|---|---|---|
@@ -122,6 +123,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 | requirements.xlsx | 335 | 0 | 100% | 0 | 15 | 0 | — |
 | loan-ledger.xlsx | 43 | 0 | 100% | 0 | 41 | 0 | — |
 | flow-deck.pptx | 67 | 0 | 100% | （対象外） | 121 | 0 | — |
+| loan-guide.pdf | 315（文字） | 0 | 100% | （対象外） | 32 | 0 | — |
 | flow.png | — | — | 検証対象外（転記） | — | — | — | — |
 
 100% は「検証器が定義した断片が空白正規化後に含まれる」ことだけを示す。定義の外の
@@ -192,9 +194,49 @@ Word 等で承諾/却下を人間が決めて履歴を解消してから再変�
 本文に参照が無いものだけ末尾の `## 〔アンカー不明のコメント〕` に置く（付随パーツ内に参照がある場合はその旨を書く）。
 返信関係（commentsExtended）は未対応。
 
-## PDF照合（`verify_fidelity.py --pdf`）
+## pdf: 描画行を正本とする（2026-12-12）
 
-LibreOffice（`soffice --headless --convert-to pdf`、専用の一時プロファイル）→ `pdftotext -layout` の描画文字を第二の正解にする。
+PDF は描画結果で段落・表・読み順の正本が無いため、ページごとにテキスト層の文字を
+幾何で束ねた**座標つき描画行**を正本にする（設計は DESIGN.md、実測は
+[docs/pdf-validation-2026-12-12.md](docs/pdf-validation-2026-12-12.md)）。
+
+- 出力例: `- y=52.0-64.0: [x=90.2-180.2 12pt] 文字 | [x=212.3-320.0 12pt] 文字`
+  （pt、左上原点）。表のセル・見出し・ヘッダー/フッターの区別は捏造しない。
+  多段組みは行ごとに段が混ざり、折り返しは元の行のまま。縦書き・回転文字は
+  向きごとに分け、白文字・不可視（Tr 3）・ページ外はタグを付ける。
+  ToUnicode で対応付けられない文字は U+FFFD＋喪失レポート。
+- 文書情報・しおり・注釈・リンク先・フォーム値は別節に原文のまま。添付は名前と
+  バイト数のみ（展開しない）、JavaScript は実行しない、リンク先は辿らない。
+  画像は `media/<資料名>/` へ抽出して転記置き場を示す（JBIG2・JPEG2000・CCITT・
+  マスク等は理由つき未抽出で、喪失レポートの別項目 `unextracted_images` に数える。
+  `--no-images` は pptx のスライド画像化だけを止め、埋め込み画像の抽出・復号は止めない）。ベクタ（罫線・矢印）は件数のみ。ページ画像化は
+  必須依存にしないため、読みガイド雛形は pdf に広げていない。
+- **スキャン PDF**（全ページにテキスト層なし）は MD（抽出できる画像があれば画像も）と
+  喪失レポートを書くが `no_text_layer` の失敗（終了コード1）。**パスワードが要る PDF** は
+  `password_protected` の1件失敗（空パスワードで開けるものは、コピー不可等の権限フラグに
+  従わず変換し事実を記録）。壊れた PDF も1件失敗で他は続行（古い出力があれば
+  `stale_output_present`）。上限は 256MiB・2000ページ・文字500万（超過と0ページは失敗。
+  検証器もサイズ・ページ数・0ページを止める）。画像1件の上限（6400万画素/128MiB）超過は
+  その画像だけ未抽出で、変換は成功しうる。疑似太字等の二重描画は二重のまま出る。
+- 検証の断片は**ページ単位の正規化文字の多重集合**（変換器 pdfminer.six /
+  検証器 pypdf の別経路。構文文字も数える）＋補助テキストの包含と、
+  描画行外の残余（無印の追加・捏造注釈・重複を余分に数える）。読み順・座標・同じページ内の
+  入れ替えは保証しない。`verify --pdf` は Office 資料の描画照合オプションで、
+  pdf 形式の資料では pdftotext との差を参考値として出す（合否には使わない）。
+- 実物5件（デジタル庁4件・IPA1件、144ページの要件定義書を含む）で全件
+  欠落0・余分0・補助テキスト欠落0（要件定義書には p120 等に Excel 由来ページの実在を
+  独立検証で確認）。独立検証の追加実物では BERT（arXiv、2段組み）が53,921字中3字
+  U+FFFD で欠落3、NDL 官報1910年スキャン18ページが `no_text_layer`。
+  ただし図の矢印関係は画像転記が要る。
+- 依存は pdfminer.six（MIT）と pypdf（BSD-3-Clause）。範囲指定では Python の版で
+  別の版に解決して喪失レポートが食い違ったため、requirements.txt で実測版
+  （pdfminer.six==20251107・pypdf==6.21.4。どちらも Python 3.9 で動く）に完全固定した
+  （Mac の 3.9.6 でも76テスト合格を確認。推移的依存と Office 側は未固定）。
+
+
+## PDF照合（`verify_fidelity.py --pdf`。Office 資料の描画照合）
+
+pdf 形式の対応（前節）とは別物。Office 資料を LibreOffice（`soffice --headless --convert-to pdf`、専用の一時プロファイル）→ `pdftotext -layout` の描画文字を第二の正解にする。pdf 形式の資料に `--pdf` を付けた場合は LibreOffice を通さず、pdftotext との文字多重集合の差を参考値として出す。
 コマンドが無い・タイムアウト（既定180秒、`--pdf-timeout`）・PDF未出力のときは `"status": "skipped"` と理由を記録し、黙って合格にしない。
 結果は資料ごとに `_fidelity.json` の `pdf` キーへ（別ファイルにしないのは、XML照合と並べて読むため）。合否（終了コード）には使わない。
 
@@ -213,6 +255,7 @@ LibreOffice（`soffice --headless --convert-to pdf`、専用の一時プロフ�
 | docx | 変更履歴（変換できた資料では常に0。あれば変換自体を止める。`w:trackRevisions` 設定の有無つき）、画像参照（a:blip・v:imagedata）、media ファイル、OLE、動画、未対応の採番書式（書式別）、結果の無いフィールド（種類別）、アンカー不明コメント。グラフ/SmartArt は出力済み（count=参照切れ分）、グラフ埋め込みブックは未転記 |
 | pptx | 画像（p:pic）、media ファイル、未接続/片側接続のコネクタ（参考に両端接続数）、未接続端点の候補あり/拮抗/なし、矢印図形の端点と未計算数、レーン未検出スライド、画像の転記済み/未転記（a:blip＋asvg:svgBlip）、SVG内<text>要素数、画像レイヤー参照、参照切れ、OLE（スライド/マスタ別）、動画・音声、マスタ/レイアウト上の非プレースホルダ文字図形。グラフ/SmartArt は docx と同じ |
 | xlsx | 画像、media ファイル、OLE、ハイパーリンク先、スレッドコメント、行・列既定書式の solid 塗り、solid 以外のパターン塗り、RRGGBBに解決できない塗り、拡張（x14）の条件付き書式。解消済み項目（空セル塗り・標準＋x14の検証・標準の条件付き書式・印刷タイトル・描画図形の文字・グラフ/SmartArt）は count=未出力数、出力済み件数は内訳 |
+| pdf | テキスト層の無いページ、対応付けられない文字（フォント別）、未転記画像と未抽出画像 `unextracted_images`（別項目、理由別）、ベクタ描画、白文字・不可視・ページ外の文字数（参考）、注釈の見た目（AP）、添付、JavaScript・アクション、抽出ライブラリの警告。読み順の近似は数えられない喪失として明記 |
 
 ## PPTサンプル（意地悪）と取得状況
 

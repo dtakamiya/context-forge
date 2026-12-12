@@ -3,3 +3,14 @@ openpyxl
 python-pptx
 Pillow
 lxml
+# pdf: 変換器の文字・座標は pdfminer.six (MIT)、構造と検証器の文字は pypdf (BSD-3-Clause)。
+# 両方とも実測した版に完全固定する。範囲指定だと Python の版で別の版に解決し、
+# 同じ資料でも結果が変わる（独立検証で実証: pdfminer.six>=20251107,<20260107 は
+# Python 3.12 で 20251230、3.9 で 20251107 になり、IPA 実物の parse_warnings が
+# 20251107 で52件、20251230 で0件と食い違った。MD は同一だったが、喪失レポートは再現しない）。
+# pypdf も検証器の正解側なので同じ理由で固定する。両版とも Python 3.9 で動く
+# (pdfminer.six 20260107 と pypdf 7 は 3.10+。cryptography は pdfminer.six の依存で、
+#  pypdf の暗号化 PDF 読みにも使われる。推移的依存と Office 側は未固定のままで、
+#  環境全体の再現性までは保証しない)。版を上げるときは実物で再検証してから。
+pdfminer.six==20251107
+pypdf==6.21.4

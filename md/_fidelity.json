@@ -14,6 +14,39 @@
     "numbered_paragraphs": 0,
     "label_misplaced": 0,
     "track_revisions_setting": null,
+    "pdf_format": null,
+    "pdf": {
+      "status": "not_requested"
+    }
+  },
+  {
+    "file": "loan-guide.pdf",
+    "kind": "pdf",
+    "fragments": 315,
+    "matched": 315,
+    "missing": 0,
+    "coverage_pct": 100.0,
+    "order_reversals": null,
+    "converter_lines": 32,
+    "residue_chars": 0,
+    "residue_sample": "",
+    "missing_samples": [],
+    "numbered_paragraphs": 0,
+    "label_misplaced": 0,
+    "track_revisions_setting": null,
+    "pdf_format": {
+      "pages": 3,
+      "pages_with_diff": 0,
+      "per_page_diff": [],
+      "drawing_extra_chars": 0,
+      "aux_fragments": 12,
+      "aux_missing": 0,
+      "aux_missing_samples": [],
+      "aux_residue_chars": 0,
+      "aux_residue_sample": "",
+      "unmapped_in_md": 0,
+      "definition": "断片=ページ単位の正規化文字（空白・U+FFFD・制御文字を除く。MD構文文字も数える）の多重集合。余分=描画行の余分文字＋描画行外で補助テキストを消費した残余（構文文字を除く。Office 形式の残余と同じ流儀）。読み順・行の束ね方・座標・同じページ内の入れ替えは保証しない"
+    },
     "pdf": {
       "status": "not_requested"
     }
@@ -33,6 +66,7 @@
     "numbered_paragraphs": 0,
     "label_misplaced": 0,
     "track_revisions_setting": null,
+    "pdf_format": null,
     "pdf": {
       "status": "not_requested"
     }
@@ -52,6 +86,7 @@
     "numbered_paragraphs": 15,
     "label_misplaced": 0,
     "track_revisions_setting": false,
+    "pdf_format": null,
     "pdf": {
       "status": "not_requested"
     }
@@ -71,6 +106,7 @@
     "numbered_paragraphs": 0,
     "label_misplaced": 0,
     "track_revisions_setting": false,
+    "pdf_format": null,
     "pdf": {
       "status": "not_requested"
     }
@@ -90,6 +126,7 @@
     "numbered_paragraphs": 0,
     "label_misplaced": 0,
     "track_revisions_setting": null,
+    "pdf_format": null,
     "pdf": {
       "status": "not_requested"
     }

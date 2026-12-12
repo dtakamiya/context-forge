@@ -18,9 +18,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 USAGE = """使い方: context-forge <convert|verify|guide> [オプション]
 
-  convert   業務資料（docx/xlsx/pptx/png）を資料のまま Markdown にする
+  convert   業務資料（docx/xlsx/pptx/pdf/png）を資料のまま Markdown にする
             （既定でサブフォルダまで再帰し、フォルダ構造を保って出力。喪失レポートつき）
-  verify    元XMLを独立に走査し、変換MDの欠落・余分を数える（--pdf で描画文字とも照合）
+  verify    元資料を独立に走査し、変換MDの欠落・余分を数える（--pdf は Office の描画照合オプション）
   guide     読みガイドの雛形生成（guide template）と図形id引用の検証（guide verify）
 
 各コマンドの詳細は context-forge <コマンド> --help。
