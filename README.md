@@ -94,6 +94,24 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
   検証結果は入れていない（`verify` の `_fidelity.json` を読む）。
   設計と非決定部分の一覧は DESIGN.md、限界は docs/limitations.md。
 
+### 容器単位の検証器検査（2026-12-12）
+
+計画と実装記録は [docs/container-checks-2026-12-12.md](docs/container-checks-2026-12-12.md)。
+**正本の形式と変換器の版は変えていない**（変換器1.6の MD は再変換なしで対象になる。
+同梱サンプルと公開実物22件の旧 MD で確認済み。容器不備0・帰属不明0）。
+
+- 検証器は全体照合に加え `container_checks` / `container_missing` /
+  `container_unchecked` を出す（不備は終了コード1）。断片と状態注記が
+  本文/コメント/付随パーツ・シート・スライド/ノート・マスタ・pdf 補助テキストの
+  節のどこにあるか、スライド/シート/ページ見出しの連続性、埋め込みブックの
+  参照回数と容器（上限超過等の未展開注記含む）を見る。段落・セル・図形の
+  単位は見ない。帰属不明の断片は全体照合だけとして数える。
+- docx フィールドは命令の件数、a:fld はスライドごとの (type, 結果) の件数、
+  xlsx 数式はシートごとの件数まで見る。
+- ガイド雛形の機械的部分に sha256 が付き、`guide verify` はその改変と
+  欄とスライドの1対1でないガイドを不合格にする（印の無い旧ガイドは報告だけ。
+  未記入の欄は不合格にしない）。
+
 ### Claude Code スキル
 
 `skills/context-forge/SKILL.md` に、資料フォルダを渡されたエージェントが
@@ -186,8 +204,8 @@ project-plan.docx 64/64 とも採番一致100%、コメント132件は全件ア�
   `state_missing` として別に数え、欠けは終了コード1。喪失レポートには分母
   （`denominators`）と上記項目が増え、`ole_objects` 等の count は「未展開数」になった
   （展開済みは内訳の `output`。孤児を含むパーツ数は `embedded_workbook_parts`）。
-  容器単位の全面検査（C）は未実施で、状態注記の厳密な置き場所や埋め込みの
-  参照回数までは見ていない（docs/limitations.md）。
+  容器単位の検査（C）はこの時点では未実施だった（その後 2026-12-12 に実装。
+  docs/container-checks-2026-12-12.md）。
 
 ## 変換器1.5: 画像の段（2026-12-12、移行メモ）
 

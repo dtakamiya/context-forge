@@ -854,7 +854,7 @@ def test_guide_verify_catches_uncited_prose_and_group_id_is_not_citable():
     assert not res["ok"] and len(res["uncited_lines"]) == 2, res
     ok = pptx_guide.verify(f"<!-- forge:agent slide=2 -->\n{pptx_guide.PLACEHOLDER}\n"
                            f"- 読み [スライド2 図形id={sid}]\n<!-- /forge:agent -->", can)
-    assert ok["ok"], ok   # 雛形プレースホルダだけはコメントでも通す
+    assert not ok["html_comments"] and not ok["uncited_lines"], ok   # 雛形プレースホルダだけはコメントでも通す（部分ガイドなので構造は別）
     groups = [(sl.index, s.id) for sl in pptx_model.load(SAMPLE / "flow-deck.pptx")
               for s in sl.shapes if s.kind == "group"]
     assert groups and not (set(groups) & pptx_guide.canonical_ids(can))   # id はスライド内でしか一意でない
@@ -1905,7 +1905,7 @@ def test_broken_embedded_book_note_required_and_loss_parts():
         assert r["missing"] == 0 and r["embedded_workbooks"] == 1, r
         stripped = "\n".join(l for l in md.split("\n") if "未展開: ppt/embeddings/bad.xlsx" not in l)
         (d / "b.pptx.md").write_text(stripped, encoding="utf-8")
-        assert vf.check_one(src, d / "b.pptx.md")["missing"] == 1   # 黙って落とすのは通さない
+        assert vf.check_one(src, d / "b.pptx.md")["container_missing"] == 1   # 黙って落とすのは通さない（容器検査）
         from forge import loss
         parts = loss.report(src, stats)["embedded_workbook_parts"]
         assert (parts["count"], parts["output"], parts["total"]) == (1, 1, 2), parts
@@ -2005,7 +2005,7 @@ def test_guide_verify_rejects_html_comments_and_wrong_slide():
 
     assert pptx_guide.verify(field(pptx_guide.PLACEHOLDER), can)["slides_empty"] == [2]
     good = pptx_guide.verify(field(f"- 留保: 行き先は判断できない [スライド2 図形id={sid2}]"), can)
-    assert good["ok"] and good["html_comments"] == [] and good["wrong_slide_citations"] == [], good
+    assert good["html_comments"] == [] and good["wrong_slide_citations"] == [], good   # 部分ガイド（構造は別テスト）
     hidden = pptx_guide.verify(field(f"- 読み [スライド2 図形id={sid2}]\n"
                                      f"<!-- 留保: 実は判断できない [スライド2 図形id={sid2}] -->"), can)
     assert not hidden["ok"] and len(hidden["html_comments"]) == 1 and hidden["citations"] == 1, hidden
@@ -3157,6 +3157,371 @@ def test_incremental_embedded_and_standalone_transcripts_and_special_names():
         assert _convert(src, out, "--no-images")[1].count("変換中:") == 1
         assert "隣の転記" in (out / "図.png.md").read_text(encoding="utf-8")
 
+
+# ---------------------------------------------------------------- 容器単位の検査
+def _check_md(src, md_text, d):
+    out = Path(d) / (Path(src).name + ".md")
+    out.write_text(md_text, encoding="utf-8")
+    return vf.check_one(Path(src), out)
+
+
+def test_container_docx_body_header_comment_and_state_notes():
+    """本文・ヘッダー・コメントの取り違え、状態注記の移動、同じフィールド命令の片方削除。"""
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+        field = ('<w:p><w:fldSimple w:instr=" SEQ 図 "><w:r><w:t>1</w:t></w:r></w:fldSimple></w:p>')
+        doc = (f'<w:document {w}><w:body>'
+               '<w:p><w:r><w:t>本文だけの要件アルファ</w:t></w:r></w:p>'
+               '<w:p><w:r><w:rPr><w:vanish/></w:rPr><w:t>隠れた旧案</w:t></w:r></w:p>'
+               + field + field + '</w:body></w:document>')
+        hdr = f'<w:hdr {w}><w:p><w:r><w:t>ヘッダーだけの版ベータ</w:t></w:r></w:p></w:hdr>'
+        cm = (f'<w:comments {w}><w:comment w:id="1" w:author="架空" w:date="2026-12-12T00:00:00Z">'
+              '<w:p><w:r><w:t>コメントだけの疑問ガンマ</w:t></w:r></w:p></w:comment></w:comments>')
+        src = d / "c.docx"
+        _make_docx(src, doc, {"word/header1.xml": hdr, "word/comments.xml": cm})
+        md = docx_md.convert(src)
+        r = _check_md(src, md, d)
+        assert r["missing"] == 0 and r["container_missing"] == 0 and r["state_missing"] == 0, r
+        swapped = (md.replace("本文だけの要件アルファ", "@@").replace("ヘッダーだけの版ベータ", "本文だけの要件アルファ")
+                   .replace("@@", "ヘッダーだけの版ベータ"))
+        r = _check_md(src, swapped, d)
+        assert r["missing"] == 0 and r["container_missing"] >= 2, r   # 全体では揃っていても容器で落ちる
+        note = next(l for l in md.split("\n") if "隠し文字:" in l)
+        r = _check_md(src, md.replace(note + "\n", "") + note + "\n", d)
+        assert r["state_missing"] > 0, r                              # 注記の末尾への移動
+        lines = md.split("\n")
+        lines.remove(next(l for l in lines if "フィールド:" in l))
+        assert _check_md(src, "\n".join(lines), d)["state_missing"] == 1   # 同じ命令の片方削除
+
+
+def test_container_xlsx_sheets_formula_count_and_pptx_slides_field():
+    import zipfile
+    from openpyxl import Workbook
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        wb = Workbook(); wb.active.title = "甲シート"
+        wb.active["A1"], wb.active["B1"], wb.active["B2"] = "甲だけの値", "=1+2", "=1+2"
+        wb.create_sheet("乙シート")["A1"] = "乙だけの値"
+        wb.save(d / "x.xlsx")
+        md = xlsx_md.convert(d / "x.xlsx")
+        r = _check_md(d / "x.xlsx", md, d)
+        assert r["missing"] == 0 and r["container_missing"] == 0, r
+        swapped = (md.replace("甲だけの値", "@@").replace("乙だけの値", "甲だけの値")
+                   .replace("@@", "乙だけの値"))
+        r = _check_md(d / "x.xlsx", swapped, d)
+        assert r["missing"] == 0 and r["container_missing"] >= 2, r
+        assert _check_md(d / "x.xlsx", md.replace("数式 =1+2; ", "数式 =9+9; ", 1), d)["missing"] == 1
+        # pptx: スライド間の取り違えと a:fld の type 書き換え
+        with zipfile.ZipFile(SAMPLE / "flow-deck.pptx") as z:
+            slide = z.read("ppt/slides/slide1.xml").decode()
+        slide = slide.replace("</a:p>", '<a:fld id="{x}" type="slidenum"><a:t>1</a:t></a:fld></a:p>', 1)
+        src = _rezip(SAMPLE / "flow-deck.pptx", d / "p.pptx", replace={"ppt/slides/slide1.xml": slide})
+        md = pptx_md.convert(src)
+        r = _check_md(src, md, d)
+        assert r["missing"] == 0 and r["container_missing"] == 0 and r["state_missing"] == 0, r
+        a, b = "社内備品貸出 業務フロー説明資料", "貸出申請〜返却 業務フロー（スイムレーン）"
+        r = _check_md(src, md.replace(a, "@@").replace(b, a).replace("@@", b), d)
+        assert r["container_missing"] >= 2, r
+        assert _check_md(src, md.replace("a:fld type=slidenum", "a:fld type=datetime"), d)["state_missing"] == 1
+        r = _check_md(src, md.replace("## 〔スライド 2〕", "## 〔スライド 9〕"), d)
+        assert r["container_missing"] > 0, r                          # 見出しの連続性
+
+
+def test_container_pdf_aux_section_and_page_headings():
+    from forge import pdf_md
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        md = pdf_md.convert(SAMPLE / "loan-guide.pdf")
+        r = _check_md(SAMPLE / "loan-guide.pdf", md, d)
+        assert r["container_missing"] == 0, r
+        line = "> 閾値は未確定。部門長に確認すること。\n"
+        r = _check_md(SAMPLE / "loan-guide.pdf", md.replace(line, "") + line, d)
+        assert r["pdf_format"]["aux_missing"] == 0 and r["container_missing"] == 1, r
+        assert _check_md(SAMPLE / "loan-guide.pdf",
+                         md.replace("## 〔ページ 3〕", "## 〔ページ 2〕"), d)["container_missing"] > 0
+
+
+def _ole_xlsx(d, book, extra_ole=1):
+    """シート1に同じブックへの OLE 参照を extra_ole 件持つ xlsx。"""
+    import zipfile
+    from openpyxl import Workbook
+    wb = Workbook(); wb.active["A1"] = "親シートの値"
+    wb.create_sheet("別シート")["A1"] = "別シートの値"
+    wb.save(d / "x.xlsx")
+    with zipfile.ZipFile(d / "x.xlsx") as z:
+        sheet = [n for n in z.namelist() if n.startswith("xl/worksheets/sheet")][0]
+        xml = z.read(sheet).decode()
+    if "xmlns:r=" not in xml:
+        xml = xml.replace("<worksheet", '<worksheet xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"', 1)
+    oles = "".join(f'<oleObject progId="Excel.Sheet" shapeId="{1025 + i}" r:id="rId9"/>'
+                   for i in range(extra_ole))
+    xml = xml.replace("</worksheet>", f"<oleObjects>{oles}</oleObjects></worksheet>")
+    rels = ('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject"'
+            ' Target="../embeddings/book.xlsx"/></Relationships>')
+    return _rezip(d / "x.xlsx", d / "y.xlsx",
+                  {"xl/embeddings/book.xlsx": book,
+                   sheet.replace("worksheets/", "worksheets/_rels/") + ".rels": rels},
+                  {sheet: xml})
+
+
+def test_container_embedded_reference_count_duplicate_and_too_large_note():
+    import io
+    import zipfile
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        src = _ole_xlsx(d, _book_bytes(d, "b.xlsx", "埋め込みの閾値"), extra_ole=2)
+        md = xlsx_md.convert(src)
+        assert md.count("<!-- embedded-xlsx ") == 2, md
+        r = _check_md(src, md, d)
+        assert r["missing"] == 0 and r["container_missing"] == 0 and r["embedded_workbooks"] == 2, r
+        block = re.search(r"<!-- embedded-xlsx .*?\n<!-- /embedded-xlsx -->\n", md, re.S).group(0)
+        assert _check_md(src, md.replace(block, "", 1), d)["container_missing"] > 0   # 片方削除
+        assert _check_md(src, md + block, d)["container_missing"] > 0                  # 複製注入
+        # 上限超過（パーツ数）の未展開注記は、消しても全体照合では見えない
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("xl/workbook.xml", "<workbook/>")
+            for i in range(10001):
+                z.writestr(f"xl/parts/p{i}.xml", "")
+        src2 = _rezip(SAMPLE / "flow-deck.pptx", d / "big.pptx",
+                      {"ppt/embeddings/big.xlsx": buf.getvalue()})
+        md2 = pptx_md.convert(src2)
+        assert "未展開: ppt/embeddings/big.xlsx" in md2
+        assert _check_md(src2, md2, d)["container_missing"] == 0
+        stripped = "\n".join(l for l in md2.split("\n") if "未展開: ppt/embeddings/big.xlsx" not in l)
+        assert _check_md(src2, stripped, d)["container_missing"] == 1
+
+
+def test_container_chart_host_and_book_reference():
+    """グラフの文字と externalData のブックは、描画を持つシートの容器で見る。"""
+    import zipfile
+    from openpyxl import Workbook
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        wb = Workbook(); wb.active["A1"] = "グラフのあるシート"
+        wb.create_sheet("別")["A1"] = "別のシートの値"
+        wb.save(d / "x.xlsx")
+        with zipfile.ZipFile(d / "x.xlsx") as z:
+            sheet = [n for n in z.namelist() if n.startswith("xl/worksheets/sheet")][0]
+            xml = z.read(sheet).decode()
+        if "xmlns:r=" not in xml:
+            xml = xml.replace("<worksheet", '<worksheet xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"', 1)
+        xml = xml.replace("</worksheet>", '<drawing r:id="rId1"/></worksheet>')
+        drawing = ('<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"'
+                   ' xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
+                   ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+                   ' xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">'
+                   '<xdr:oneCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff>'
+                   '<xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="1" cy="1"/>'
+                   '<xdr:graphicFrame><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="図"/>'
+                   '<xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm/>'
+                   '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart">'
+                   '<c:chart r:id="rId1"/></a:graphicData></a:graphic></xdr:graphicFrame>'
+                   '<xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>')
+        def rels(rid, kind, tgt):
+            return ('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                    f'<Relationship Id="{rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}"'
+                    f' Target="{tgt}"/></Relationships>')
+        chart = _CHART.replace('xmlns:a=', 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:a=')
+        chart = chart.replace("</c:chartSpace>", '<c:externalData r:id="rId1"/></c:chartSpace>')
+        src = _rezip(d / "x.xlsx", d / "y.xlsx",
+                     {"xl/drawings/drawing1.xml": drawing,
+                      "xl/drawings/_rels/drawing1.xml.rels": rels("rId1", "chart", "../charts/chart1.xml"),
+                      "xl/charts/chart1.xml": chart,
+                      "xl/charts/_rels/chart1.xml.rels": rels("rId1", "package", "../embeddings/book.xlsx"),
+                      "xl/embeddings/book.xlsx": _book_bytes(d, "b.xlsx", "グラフの元データ"),
+                      sheet.replace("worksheets/", "worksheets/_rels/") + ".rels":
+                          rels("rId1", "drawing", "../drawings/drawing1.xml")},
+                     {sheet: xml})
+        md = xlsx_md.convert(src)
+        assert "グラフの元データ" in md and "架空の貸出件数" in md, md
+        r = _check_md(src, md, d)
+        assert r["missing"] == 0 and r["container_missing"] == 0, r
+        block = re.search(r"<!-- embedded-xlsx .*?\n<!-- /embedded-xlsx -->\n", md, re.S).group(0)
+        moved = md.replace(block, "", 1) + block     # 別シートの後ろへ移す
+        assert _check_md(src, moved, d)["container_missing"] > 0
+
+
+def test_guide_mechanical_hash_and_slide_correspondence():
+    from forge import pptx_guide
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        can = pptx_md.convert(SAMPLE / "flow-deck.pptx")
+        guide = pptx_guide.template(SAMPLE / "flow-deck.pptx", d)
+        res = pptx_guide.verify(guide, can)
+        assert res["ok"] and res["slides_empty"] and not res["mechanical_unhashed"], res
+        tampered = guide.replace("- コネクタ", "- コネクタ改変", 1)
+        res = pptx_guide.verify(tampered, can)
+        assert not res["ok"] and res["mechanical_tampered"], res
+        dropped = re.sub(r"<!-- forge:agent slide=2 -->.*?<!-- /forge:agent -->\n", "", guide, flags=re.S)
+        res = pptx_guide.verify(dropped, can)
+        assert not res["ok"] and res["structure_problems"], res
+        old = re.sub(r"(<!-- forge:mechanical slide=\d+) sha256=[0-9a-f]{64}", r"\1", guide)
+        res = pptx_guide.verify(old, can)
+        assert res["ok"] and res["mechanical_unhashed"], res   # 旧ガイドは報告だけ
+
+
+
+# 独立検証（2026-12-12）で見つけた欠陥の回帰テスト。改竄は実装側と別の作り方にする
+def test_container_pptx_display_order_and_nonstandard_part():
+    """表示順とパーツ番号がずれても、定型外パーツ名でも、クリーンな変換は通る。"""
+    import zipfile
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        with zipfile.ZipFile(SAMPLE / "flow-deck.pptx") as z:
+            data = {n: z.read(n) for n in z.namelist()}
+        pres = data["ppt/presentation.xml"].decode()
+        ids = re.findall(r"<p:sldId [^>]*/>", pres)
+        assert len(ids) >= 3
+        pres = (pres.replace(ids[0], "@@0@@").replace(ids[1], "@@1@@").replace(ids[2], "@@2@@")
+                .replace("@@0@@", ids[2]).replace("@@1@@", ids[0]).replace("@@2@@", ids[1]))
+        rels = data["ppt/_rels/presentation.xml.rels"].decode().replace(
+            "slides/slide3.xml", "slides/slideC.xml")
+        src = d / "r.pptx"
+        with zipfile.ZipFile(src, "w") as o:
+            for n, b in data.items():
+                if n == "ppt/slides/slide3.xml":
+                    o.writestr("ppt/slides/slideC.xml", b)
+                elif n == "ppt/slides/_rels/slide3.xml.rels":
+                    o.writestr("ppt/slides/_rels/slideC.xml.rels", b)
+                elif n == "ppt/presentation.xml":
+                    o.writestr(n, pres)
+                elif n == "ppt/_rels/presentation.xml.rels":
+                    o.writestr(n, rels)
+                else:
+                    o.writestr(n, b)
+        md = pptx_md.convert(src)
+        r = _check_md(src, md, d)
+        assert r["missing"] == 0 and r["residue_chars"] == 0 and r["container_missing"] == 0, r
+
+
+def test_container_xlsx_nonstandard_sheet_shared_drawing_chartsheet():
+    """ワークシート判定は rels の Type。共有描画はシート数だけ数え、チャートシートは孤児節。"""
+    import zipfile
+    from openpyxl import Workbook
+    from openpyxl.chart import BarChart, Reference
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        wb = Workbook(); wb.active.title = "甲"; wb.active["A1"] = "甲のセル値"
+        wb.create_sheet("乙")["A1"] = "乙のセル値"; wb.save(d / "x.xlsx")
+        with zipfile.ZipFile(d / "x.xlsx") as z:
+            data = {n: z.read(n) for n in z.namelist()}
+        drawing = ('<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"'
+                   ' xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+                   '<xdr:oneCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff>'
+                   '<xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="914400" cy="457200"/>'
+                   '<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="2" name="s"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr/>'
+                   '<xdr:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>共有描画の文字</a:t></a:r></a:p>'
+                   '</xdr:txBody></xdr:sp><xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>')
+        rels = ('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                '<Relationship Id="rId91" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing"'
+                ' Target="../drawings/drawing1.xml"/></Relationships>')
+        for sp in ("xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml"):
+            xml = data[sp].decode()
+            if "xmlns:r=" not in xml:
+                xml = xml.replace("<worksheet", '<worksheet xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"', 1)
+            data[sp] = xml.replace("</worksheet>", '<drawing r:id="rId91"/></worksheet>')
+            data[sp.replace("worksheets/", "worksheets/_rels/") + ".rels"] = rels
+        data["xl/drawings/drawing1.xml"] = drawing
+        # 1枚目を定型外パーツ名にする（rels の Type は worksheet のまま）
+        data["xl/_rels/workbook.xml.rels"] = data["xl/_rels/workbook.xml.rels"].decode().replace(
+            "worksheets/sheet1.xml", "sheets/partA.xml")
+        data["[Content_Types].xml"] = data["[Content_Types].xml"].decode().replace(
+            "/xl/worksheets/sheet1.xml", "/xl/sheets/partA.xml")
+        data["xl/sheets/partA.xml"] = data.pop("xl/worksheets/sheet1.xml")
+        data["xl/sheets/_rels/partA.xml.rels"] = data.pop("xl/worksheets/_rels/sheet1.xml.rels")
+        src = d / "y.xlsx"
+        with zipfile.ZipFile(src, "w") as o:
+            for n, b in data.items():
+                o.writestr(n, b)
+        md = xlsx_md.convert(src)
+        assert md.count("共有描画の文字") == 2
+        r = _check_md(src, md, d)
+        assert r["missing"] == 0 and r["residue_chars"] == 0 and r["container_missing"] == 0, r
+        wb = Workbook(); ws = wb.active; ws.title = "甲"; ws["A1"] = "甲のセル値"; ws["A2"] = 3
+        chart = BarChart(); chart.title = "チャートシート題"
+        chart.add_data(Reference(ws, min_col=1, min_row=2, max_row=2))
+        wb.create_chartsheet("図表").add_chart(chart); wb.save(d / "c.xlsx")
+        r = _check_md(d / "c.xlsx", xlsx_md.convert(d / "c.xlsx"), d)
+        assert r["missing"] == 0 and r["container_missing"] == 0 and r["container_unchecked"] == 0, r
+
+
+def test_container_boundary_fake_notes_and_pdf_duplicate_section():
+    """節見出し直前へのブロック移動、偽の注記での補償、PDF 節見出しの複製は落ちる。"""
+    from forge import pdf_md
+    from openpyxl import Workbook
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        src = _ole_xlsx(d, _book_bytes(d, "b.xlsx", "埋め込みの値"), extra_ole=1)
+        md = xlsx_md.convert(src)
+        block = re.search(r"<!-- embedded-xlsx .*?\n<!-- /embedded-xlsx -->\n", md, re.S).group(0)
+        without = md.replace(block, "", 1)
+        i = without.find("## 〔シート: 別シート〕")
+        # ブロックは元々1枚目。2枚目の見出し直前（＝1枚目の末尾）は正しい容器のままなので、
+        # 別シート側の判定は「見出しの直後へ移す」ではなく末尾移動と偽注記で見る
+        assert _check_md(src, without[:i] + block + without[i:], d)["container_missing"] == 0
+        assert _check_md(src, without + block, d)["container_missing"] > 0
+        fake = md + "\n> 【変換器】OLE埋め込みブック未展開: xl/embeddings/book.xlsx（偽）\n"
+        assert _check_md(src, fake, d)["container_missing"] > 0
+        wb = Workbook(); wb.active["A1"] = "=3+4"; wb.active["A2"] = "=3+4"; wb.save(d / "f.xlsx")
+        md = xlsx_md.convert(d / "f.xlsx").replace("数式 =3+4; ", "数式 =9+9; ", 1)
+        assert _check_md(d / "f.xlsx", md + "\n> 【変換器】数式 =3+4; 偽装\n", d)["missing"] == 1
+        md = pdf_md.convert(SAMPLE / "loan-guide.pdf")
+        line = "> 架空 花子\n"
+        moved = md.replace(line, "", 1) + "\n## 〔フォーム〕\n" + line
+        assert _check_md(SAMPLE / "loan-guide.pdf", moved, d)["container_missing"] > 0
+
+
+def test_container_embedded_block_before_heading_is_previous_section():
+    """2枚目のブックを2枚目の見出し直前へ移す改竄（直後の行で帰属すると通っていた）。"""
+    import zipfile
+    from openpyxl import Workbook
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        wb = Workbook(); wb.active.title = "甲"; wb.active["A1"] = "甲の値です"
+        wb.create_sheet("乙")["A1"] = "乙の値です"; wb.save(d / "x.xlsx")
+        with zipfile.ZipFile(d / "x.xlsx") as z:
+            data = {n: z.read(n) for n in z.namelist()}
+        sp = "xl/worksheets/sheet2.xml"; xml = data[sp].decode()
+        if "xmlns:r=" not in xml:
+            xml = xml.replace("<worksheet", '<worksheet xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"', 1)
+        data[sp] = xml.replace("</worksheet>",
+                               '<oleObjects><oleObject progId="Excel.Sheet" shapeId="1" r:id="rId9"/></oleObjects></worksheet>')
+        data["xl/worksheets/_rels/sheet2.xml.rels"] = (
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject"'
+            ' Target="../embeddings/book.xlsx"/></Relationships>')
+        data["xl/embeddings/book.xlsx"] = _book_bytes(d, "b.xlsx", "乙のブック値")
+        src = d / "y.xlsx"
+        with zipfile.ZipFile(src, "w") as o:
+            for n, b in data.items():
+                o.writestr(n, b)
+        md = xlsx_md.convert(src)
+        assert _check_md(src, md, d)["container_missing"] == 0
+        block = re.search(r"<!-- embedded-xlsx .*?\n<!-- /embedded-xlsx -->\n", md, re.S).group(0)
+        without = md.replace(block, "", 1)
+        i = without.find("## 〔シート: 乙〕")
+        assert _check_md(src, without[:i] + block + without[i:], d)["container_missing"] > 0
+
+
+def test_guide_heading_crlf_and_docx_unchecked_comments():
+    from forge import pptx_guide
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        can = pptx_md.convert(SAMPLE / "flow-deck.pptx")
+        guide = pptx_guide.template(SAMPLE / "flow-deck.pptx", d)
+        assert pptx_guide.verify(guide.replace("\n", "\r\n"), can)["ok"]
+        res = pptx_guide.verify(guide.replace("## スライド 1", "## スライド 99", 1), can)
+        assert not res["ok"] and res["structure_problems"], res
+        w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+        _make_docx(d / "c.docx",
+                   f'<w:document {w}><w:body><w:p><w:r><w:t>本文の文です</w:t></w:r></w:p></w:body></w:document>',
+                   {"word/comments1.xml": f'<w:comments {w}><w:comment w:id="1">'
+                    '<w:p><w:r><w:t>定型外コメント文</w:t></w:r></w:p></w:comment></w:comments>'})
+        r = _check_md(d / "c.docx", docx_md.convert(d / "c.docx"), d)
+        assert r["container_unchecked"] == 1 and r["missing"] == 1, r   # 黙って合格側に混ぜない
 
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]

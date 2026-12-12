@@ -10,7 +10,8 @@
     <!-- forge:agent slide=1 --> ... <!-- /forge:agent -->
 
 エージェントの各記述は `[スライド21 図形id=105]` の形で正本を引く。
-検証はその引用が正本MDの出所コメントに実在するかだけを見る（解釈の正しさは測れない）。
+検証は引用の実在・形に加え、欄と正本スライドの1対1と機械的部分のハッシュを見る
+（解釈の正しさは測れない）。
 手順は docs/reading-guide.md。
 """
 from __future__ import annotations
@@ -28,6 +29,7 @@ from .markup import one_line
 
 CITATION = re.compile(r"\[スライド(\d+)\s+図形id=(\d+)\]")
 _AGENT = re.compile(r"<!-- forge:agent slide=(\d+) -->(.*?)<!-- /forge:agent -->", re.S)
+_MECHANICAL = re.compile(r"<!-- forge:mechanical slide=(\d+)(?: sha256=([0-9a-f]{64}))? -->\n(.*?)\n<!-- /forge:mechanical -->", re.S)
 _COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
 # エージェント欄で唯一許す HTML コメント。留保・判断不能も可視の箇条書き＋引用で書く
 # （コメントに書くと読者にも検証器の引用検査にも見えない。2026-12-12 実走テストで実際に起きた）
@@ -138,17 +140,16 @@ def template(path: Path, md_dir: Path) -> str:
         lanes, _ = pptx_md.order(sl.shapes, sl.size[0])
         frames = frozenset(f.id for _, _, f, _ in lanes)
         byid = {s.id: s for s in sl.shapes}
-        out += [f"## スライド {sl.index}", "", f"<!-- forge:mechanical slide={sl.index} -->",
-                f"- 正本: `{path.name}.md` の「〔スライド {sl.index}〕」",
+        mech = [f"- 正本: `{path.name}.md` の「〔スライド {sl.index}〕」",
                 "- スライド画像: " + _image_line(sl.index, imgs, slides),
                 "- レーン: " + (" / ".join(one_line(n) for n, *_ in lanes) if lanes else
                                 "幾何条件では検出なし（レーンや列の区切りが無いことの証明ではない）")]
         if sl.hidden:
-            out.append("- 非表示スライド(show=0)")
+            mech.append("- 非表示スライド(show=0)")
         cxns = [s for s in sl.shapes if s.kind == "cxn"]
         conn = [s for s in cxns if s.begin_id is not None and s.end_id is not None]
-        out.append(f"- コネクタ{len(cxns)}本（両端接続{len(conn)}本）")
-        out += [f"  - {one_line(pptx_md.edge_text(s, byid))}" for s in cxns]
+        mech.append(f"- コネクタ{len(cxns)}本（両端接続{len(conn)}本）")
+        mech += [f"  - {one_line(pptx_md.edge_text(s, byid))}" for s in cxns]
         ends, und = [], []
         for s in sl.shapes:
             if s.kind == "cxn" or (s.kind == "sp" and m.is_arrow_geom(s.prst)):
@@ -158,32 +159,34 @@ def template(path: Path, md_dir: Path) -> str:
                 else:
                     ends += e
         if ends:
-            out.append("- 接続情報の無い端点と候補（距離は事実。接続ではない）:")
-            out += [f"  - {one_line(g.endpoint_text(e))}" for e in ends]
+            mech.append("- 接続情報の無い端点と候補（距離は事実。接続ではない）:")
+            mech += [f"  - {one_line(g.endpoint_text(e))}" for e in ends]
         if und:
-            out.append("- 端点を計算していない矢印図形: "
+            mech.append("- 端点を計算していない矢印図形: "
                        + ", ".join(f"id={s.id}({s.prst})" for s in und))
-        out += [one_line(x) for x in pptx_candidates.candidate_lines(sl, lanes)]
+        mech += [one_line(x) for x in pptx_candidates.candidate_lines(sl, lanes)]
         hid = _hidden_facts(sl)
         if hid:
-            out.append("- 画像では見えない/見えにくいもの:")
-            out += [f"  - {one_line(x)}" for x in hid]
+            mech.append("- 画像では見えない/見えにくいもの:")
+            mech += [f"  - {one_line(x)}" for x in hid]
         pics = [s for s in sl.shapes if s.kind == "pic"]
         if pics:
-            out.append(f"- 画像{len(pics)}件:")
+            mech.append(f"- 画像{len(pics)}件:")
             for s in pics:
-                out.append(f"  - id={s.id}" + (f" 代替テキスト={one_line(s.alt)}" if s.alt else "")
+                mech.append(f"  - id={s.id}" + (f" 代替テキスト={one_line(s.alt)}" if s.alt else "")
                            + "".join("; " + one_line(media.ref_text(role, md_))
                                      for role, md_ in by_shape.get((sl.index, s.id), [])))
         frame_facts = _frame_facts(sl)
         if frame_facts:
-            out.append(f"- フレーム{len(frame_facts)}件（表・グラフ・SmartArt・OLE等。中身は正本参照）:")
-            out += [f"  - {one_line(x)}" for x in frame_facts]
+            mech.append(f"- フレーム{len(frame_facts)}件（表・グラフ・SmartArt・OLE等。中身は正本参照）:")
+            mech += [f"  - {one_line(x)}" for x in frame_facts]
         if sl.notes:
-            out.append(f"- スピーカーノートあり（{len(sl.notes)}段落。正本参照）")
-        out += ["<!-- /forge:mechanical -->", "", f"<!-- forge:agent slide={sl.index} -->",
-                PLACEHOLDER,
-                "<!-- /forge:agent -->", ""]
+            mech.append(f"- スピーカーノートあり（{len(sl.notes)}段落。正本参照）")
+        digest = hashlib.sha256("\n".join(mech).encode("utf-8")).hexdigest()
+        out += [f"## スライド {sl.index}", "",
+                f"<!-- forge:mechanical slide={sl.index} sha256={digest} -->"] + mech + \
+            ["<!-- /forge:mechanical -->", "", f"<!-- forge:agent slide={sl.index} -->",
+             PLACEHOLDER, "<!-- /forge:agent -->", ""]
     return "\n".join(out).rstrip() + "\n"
 
 
@@ -206,9 +209,16 @@ def verify(guide_text: str, md_text: str) -> dict:
     欄のスライド番号と違うスライドの引用も不合格（id はスライド内でしか一意でなく、
     別スライドの実在 id でもこの欄の根拠にはならない）。
     解釈の正しさ・読み順の妥当性は測れない。未記入のスライドは数えて返す（不合格にはしない）。
+    機械的部分と記入欄が正本のスライドと1対1でないガイド（欄の欠け・重複・余分）は
+    不合格。機械的部分は雛形生成時の sha256 と照合する（印の無い旧ガイドは
+    mechanical_unhashed に数えて報告だけ。ハッシュごと直す改変は検出できない。
+    元資料からの再生成照合は、画像の実在など生成時の環境に依存するためしない）。
     グループの id は正本の出所コメントに無い（子図形の「グループ入れ子=」にだけ出る）ため
     引用できない。グループを指す記述は子図形を引く（docs/reading-guide.md）。
     """
+    # 編集器が CRLF にしたガイドを構造不備にしない（ハッシュは LF の本文で取る）
+    guide_text = guide_text.replace("\r\n", "\n").replace("\r", "\n")
+    md_text = md_text.replace("\r\n", "\n").replace("\r", "\n")
     known = canonical_ids(md_text)
     bad, uncited, comments, wrong, written, empty, cites = [], [], [], [], [], [], 0
     for num, body in _AGENT.findall(guide_text):
@@ -228,6 +238,19 @@ def verify(guide_text: str, md_text: str) -> dict:
                     wrong.append(f"スライド{num}欄: [スライド{a} 図形id={b}]")
                 if (int(a), int(b)) not in known:
                     bad.append(f"[スライド{a} 図形id={b}]")
+    slides = [int(x) for x in re.findall(r"(?m)^## 〔スライド (\d+)〕$", md_text)]
+    mech = _MECHANICAL.findall(guide_text)
+    tampered = [int(n) for n, digest, body in mech if digest
+                and hashlib.sha256(body.encode("utf-8")).hexdigest() != digest]
+    unhashed = [int(n) for n, digest, _body in mech if not digest]
+    structure = []
+    if slides:
+        for label, got in (("スライド見出し", [int(x) for x in
+                                               re.findall(r"(?m)^## スライド (\d+)$", guide_text)]),
+                           ("機械的部分", [int(n) for n, _, _ in mech]),
+                           ("記入欄", [int(n) for n, _ in _AGENT.findall(guide_text)])):
+            if got != slides:
+                structure.append(f"{label}が正本のスライドと1対1でない: ガイド={got} 正本={slides}")
     gm = re.search(r"<!-- forge-guide source-sha256: ([0-9a-f]{64}) -->", guide_text)
     cm = re.search(r"<!-- forge-md [^|]*\| source: .*? \| type: [^|]*\| sha256: ([0-9a-f]{64}) -->", md_text)
     # 資料が変わった後のガイドは、引用idがたまたま残っていても古い解釈。不合格にして更新を促す
@@ -238,4 +261,7 @@ def verify(guide_text: str, md_text: str) -> dict:
             "uncited_bullets": uncited,   # 旧名（中身は地の文も含む全行）
             "html_comments": comments, "wrong_slide_citations": sorted(set(wrong)),
             "slides_written": written, "slides_empty": empty,
-            "ok": not bad and not uncited and not comments and not wrong and version != "stale"}
+            "mechanical_tampered": tampered, "mechanical_unhashed": unhashed,
+            "structure_problems": structure,
+            "ok": not bad and not uncited and not comments and not wrong and not tampered
+                  and not structure and version != "stale"}
