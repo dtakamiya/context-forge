@@ -359,7 +359,9 @@ def collect(rel, ext, stats, md_dir: Path, out_dir: Path, src: Path = None):
                "placements": [_placement("単独の画像ファイル", "picture",
                                          flags=["standalone"])],
                "status": "transcribed" if (stats or {}).get("transcribed") else "untranscribed",
-               "path": None, "transcript_path": rel + ".transcript.md",
+               "path": (rel.rsplit("/", 1)[0] + "/" if "/" in rel else "")
+                       + f"media/{src.name}/{src.name}",
+               "transcript_path": rel + ".transcript.md",
                "source": rel}
         return [_finish(rec, src)], []
     if ext == ".pdf":
@@ -404,7 +406,10 @@ def write(out_dir: Path, images, unavailable, documents: int) -> dict:
                "transcribed": sum(1 for r in images if r["status"] == "transcribed"),
                "unchecked": sum(1 for r in images if r["status"] == "unchecked"),
                "unavailable": len(unavailable),
-               "undecodable": sum(1 for r in images if r.get("undecodable"))}
+               "undecodable": sum(1 for r in images if r.get("undecodable")),
+               "unique_targets": len(images),
+               "target_placement_references": sum(len(r.get("placements") or []) for r in images),
+               "unavailable_placements": sum(len(r.get("placements") or []) for r in unavailable)}
     atomic_write_json(out_dir / "_image-priority.json",
                       {"method": METHOD, "summary": summary, "images": images,
                        "unavailable": unavailable})
@@ -419,7 +424,9 @@ def write(out_dir: Path, images, unavailable, documents: int) -> dict:
              f"転記済み {summary['transcribed']}件 / 未確認 {summary['unchecked']}件 / "
              f"転記できない・対象外 {summary['unavailable']}件 / "
              f"うち復号できない形式 {summary['undecodable']}件"
-             "（件数は一意バイト列。転記できないものは配置単位のものを含む）", "",
+             f"（転記対象は一意バイト列{summary['unique_targets']}件・配置参照"
+             f"{summary['target_placement_references']}件。転記できないものの配置は"
+             f"{summary['unavailable_placements']}件。配置注記の出現回数を一意画像数と読まない）", "",
              "## スコアの根拠（合計100点）", ""]
     lines += [f"- {k}: {v}" for k, v in METHOD["components"].items()]
     lines += [f"- 限界: {METHOD['limits']}", "", "## 未転記（上から）", ""]

@@ -1,4 +1,4 @@
-<!-- forge-md 1.6 | source: requirements.xlsx | type: xlsx | sha256: e96e7651f9cf64b54142679c93c1b9dc7876e9e5a9213d0d6501cc6de09248d6 -->
+<!-- forge-md 1.7 | source: requirements.xlsx | type: xlsx | sha256: e96e7651f9cf64b54142679c93c1b9dc7876e9e5a9213d0d6501cc6de09248d6 -->
 > 【変換器】このファイルは元資料の忠実な文字起こしである。要約・言い換え・補完はしていない。原文以外の可視文言は『> 【変換器】』行と『〔…〕』見出しだけ。出所は <!-- src: --> コメント。
 > 【変換器】文書プロパティ（docProps。本文ではなく、ファイルに保存されたメタデータ。本文中の版表示と食い違うことがあり、どちらが正しいかは判定しない）: creator=openpyxl; created=2026-12-11T12:51:04+00:00Z; modified=2026-12-11T12:51:04+00:00Z; Application=Microsoft Excel; AppVersion=3.1
 
@@ -37,9 +37,9 @@
 <!-- src: requirements.xlsx | シート「要件一覧」行3 -->
 - 行3: B3(B3:J3結合)=※優先度「高」は2027年4月の稼働開始に必須。「中」以下は稼働後の追加も可とする。概算工数は情報システム部の粗い見積もり(人日)。
 <!-- src: requirements.xlsx | シート「要件一覧」行5 -->
-- 行5: B5(B5:C5結合)=分類 {背景1F3A5F; 文字色FFFFFF（白文字。背景が白なら見えない）} | D5(D5:D6結合)=要件ID {背景1F3A5F; 文字色FFFFFF（白文字。背景が白なら見えない）} | E5(E5:E6結合)=要件名 {背景1F3A5F; 文字色FFFFFF（白文字。背景が白なら見えない）} | F5(F5:F6結合)=要件概要 {背景1F3A5F; 文字色FFFFFF（白文字。背景が白なら見えない）} | G5(G5:G6結合)=優先度 {背景1F3A5F; 文字色FFFFFF（白文字。背景が白なら見えない）} | H5(H5:H6結合)=担当部門 {背景1F3A5F; 文字色FFFFFF（白文字。背景が白なら見えない）} | I5(I5:I6結合)=概算工数 {背景1F3A5F; 文字色FFFFFF（白文字。背景が白なら見えない）} | J5(J5:J6結合)=備考 {背景1F3A5F; 文字色FFFFFF（白文字。背景が白なら見えない）} | K5=旧ID {非表示列; 背景1F3A5F; 文字色FFFFFF（白文字。背景が白なら見えない）}
+- 行5: B5(B5:C5結合)=分類 {背景1F3A5F; 文字色FFFFFF（白文字。solid背景1F3A5F上）} | D5(D5:D6結合)=要件ID {背景1F3A5F; 文字色FFFFFF（白文字。solid背景1F3A5F上）} | E5(E5:E6結合)=要件名 {背景1F3A5F; 文字色FFFFFF（白文字。solid背景1F3A5F上）} | F5(F5:F6結合)=要件概要 {背景1F3A5F; 文字色FFFFFF（白文字。solid背景1F3A5F上）} | G5(G5:G6結合)=優先度 {背景1F3A5F; 文字色FFFFFF（白文字。solid背景1F3A5F上）} | H5(H5:H6結合)=担当部門 {背景1F3A5F; 文字色FFFFFF（白文字。solid背景1F3A5F上）} | I5(I5:I6結合)=概算工数 {背景1F3A5F; 文字色FFFFFF（白文字。solid背景1F3A5F上）} | J5(J5:J6結合)=備考 {背景1F3A5F; 文字色FFFFFF（白文字。solid背景1F3A5F上）} | K5=旧ID {非表示列; 背景1F3A5F; 文字色FFFFFF（白文字。solid背景1F3A5F上）}
 <!-- src: requirements.xlsx | シート「要件一覧」行6 -->
-- 行6: B6=大分類 {背景1F3A5F; 文字色FFFFFF（白文字。背景が白なら見えない）} | C6=中分類 {背景1F3A5F; 文字色FFFFFF（白文字。背景が白なら見えない）}
+- 行6: B6=大分類 {背景1F3A5F; 文字色FFFFFF（白文字。solid背景1F3A5F上）} | C6=中分類 {背景1F3A5F; 文字色FFFFFF（白文字。solid背景1F3A5F上）}
 <!-- src: requirements.xlsx | シート「要件一覧」行7 -->
 - 行7: B7(B7:B10結合)=資産台帳 {背景FFF2CC} | C7(C7:C9結合)=登録 | D7=FR-001 | E7=資産の登録・変更 | F7=資産コード、名称、カテゴリ、型番、シリアル番号、取得価格、取得日、保管拠点、写真、付属品を登録・変更できる | G7=高 | H7=総務部 | I7=8 | J7=資産コードはB-＋6桁連番 | K7=A-01 {非表示列}
 <!-- src: requirements.xlsx | シート「要件一覧」行8 -->
@@ -102,7 +102,7 @@
 <!-- src: requirements.xlsx | シート「画面・項目一覧」行2 -->
 - 行2: B2(B2:H2結合)=※主な画面のみ抜粋。必須欄の○は入力必須、△は条件付き必須。
 <!-- src: requirements.xlsx | シート「画面・項目一覧」行4 -->
-- 行4: B4=画面ID {背景1F3A5F; 文字色FFFFFF（白文字。背景が白なら見えない）} | C4=画面名 {背景1F3A5F; 文字色FFFFFF（白文字。背景が白なら見えない）} | D4=項目名 {背景1F3A5F; 文字色FFFFFF（白文字。背景が白なら見えない）} | E4=型 {背景1F3A5F; 文字色FFFFFF（白文字。背景が白なら見えない）} | F4=必須 {背景1F3A5F; 文字色FFFFFF（白文字。背景が白なら見えない）} | G4=桁数 {背景1F3A5F; 文字色FFFFFF（白文字。背景が白なら見えない）} | H4=備考 {背景1F3A5F; 文字色FFFFFF（白文字。背景が白なら見えない）}
+- 行4: B4=画面ID {背景1F3A5F; 文字色FFFFFF（白文字。solid背景1F3A5F上）} | C4=画面名 {背景1F3A5F; 文字色FFFFFF（白文字。solid背景1F3A5F上）} | D4=項目名 {背景1F3A5F; 文字色FFFFFF（白文字。solid背景1F3A5F上）} | E4=型 {背景1F3A5F; 文字色FFFFFF（白文字。solid背景1F3A5F上）} | F4=必須 {背景1F3A5F; 文字色FFFFFF（白文字。solid背景1F3A5F上）} | G4=桁数 {背景1F3A5F; 文字色FFFFFF（白文字。solid背景1F3A5F上）} | H4=備考 {背景1F3A5F; 文字色FFFFFF（白文字。solid背景1F3A5F上）}
 <!-- src: requirements.xlsx | シート「画面・項目一覧」行5 -->
 - 行5: B5(B5:B7結合)=SC-01 {背景D9E2F0} | C5(C5:C7結合)=資産検索 {背景D9E2F0} | D5=カテゴリ | E5=選択 | H5=マスタから選択
 <!-- src: requirements.xlsx | シート「画面・項目一覧」行6 -->
@@ -150,7 +150,7 @@
 <!-- src: requirements.xlsx | シート「改訂履歴」行1 -->
 - 行1: B1(B1:F1結合)=改訂履歴 {文字色1F3A5F}
 <!-- src: requirements.xlsx | シート「改訂履歴」行3 -->
-- 行3: B3=版 {背景1F3A5F; 文字色FFFFFF（白文字。背景が白なら見えない）} | C3=日付 {背景1F3A5F; 文字色FFFFFF（白文字。背景が白なら見えない）} | D3=改訂内容 {背景1F3A5F; 文字色FFFFFF（白文字。背景が白なら見えない）} | E3=作成者 {背景1F3A5F; 文字色FFFFFF（白文字。背景が白なら見えない）} | F3=承認者 {背景1F3A5F; 文字色FFFFFF（白文字。背景が白なら見えない）}
+- 行3: B3=版 {背景1F3A5F; 文字色FFFFFF（白文字。solid背景1F3A5F上）} | C3=日付 {背景1F3A5F; 文字色FFFFFF（白文字。solid背景1F3A5F上）} | D3=改訂内容 {背景1F3A5F; 文字色FFFFFF（白文字。solid背景1F3A5F上）} | E3=作成者 {背景1F3A5F; 文字色FFFFFF（白文字。solid背景1F3A5F上）} | F3=承認者 {背景1F3A5F; 文字色FFFFFF（白文字。solid背景1F3A5F上）}
 <!-- src: requirements.xlsx | シート「改訂履歴」行4 -->
 - 行4: B4=0.8 | C4=2026-10-15T00:00:00 {日付 元値=46310 書式=yyyy/mm/dd} | D4=初版(ドラフト) | E4=業務改善推進課 | F4=―
 <!-- src: requirements.xlsx | シート「改訂履歴」行5 -->

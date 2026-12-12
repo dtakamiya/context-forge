@@ -478,6 +478,14 @@ def _unaccounted_media(z, media_list) -> list:
             if p_.startswith("ppt/media/") and not p_.endswith("/") and p_ not in known]
 
 
+def _media_counts_note(media_list) -> str:
+    ms = media.summary(media_list)
+    return note(f"画像の件数: 配置{ms['pictures']}件／メディア参照{ms['media_references']}件／"
+                f"転記対象の一意バイト列{ms['unique_media']}件／一覧項目{len(media_list)}件"
+                "（外部・参照切れ・記録のみを含む）。配置注記や参照の出現回数を"
+                "一意画像数と読まないこと（同じバイト列の繰り返しと、1配置の複数参照がある）。")
+
+
 def _media_section(media_list, fname, z=None) -> list:
     extra = _unaccounted_media(z, media_list) if z is not None else []
     if not media_list and not extra:
@@ -487,7 +495,8 @@ def _media_section(media_list, fname, z=None) -> list:
                 "（表示用は a:blip と asvg:svgBlip の2経路があり、両方ある配置は両方出す。a14:imgLayer は記録のみ。"
                 "表示用参照の無い配置は配置ごとに1項目）。"
                 "画像内の文字は正本に機械抽出していない（SVGの<text>は件数だけ）。"
-                "転記はエージェントの視覚読み取りで、正本には取り込まない")]
+                "転記はエージェントの視覚読み取りで、正本には取り込まない"),
+           _media_counts_note(media_list)]
     for md_ in media_list:
         refs = ", ".join(f"スライド{si} id={s.id}" + (f"[{role}]" if role else "") for si, s, role in md_.refs)
         out.append(src(fname, f"画像 {md_.part}"))

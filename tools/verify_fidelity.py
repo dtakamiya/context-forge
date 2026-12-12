@@ -2140,7 +2140,7 @@ def _print_pdf(r, examples=False):
 def main(argv=None, prog=None) -> int:
     """変換器と同じ範囲（forge_tree.scan）を照合する。既定でサブフォルダまで再帰。
 
-    対象外・画像（転記）・MDの無い資料・読めない資料は黙って飛ばさず表示する。
+    対象外・画像（転記内容は対象外、元画像コピーは検査）・MDの無い資料・読めない資料は黙って飛ばさず表示する。
     1件の失敗で残りを落とさない。終了コード: 0=欠落・余分・失敗なし /
     1=欠落・余分・MDなし・未確定の変更履歴・読めない資料のいずれかあり / 2=使い方・入力の誤り。
     """
@@ -2267,9 +2267,35 @@ def main(argv=None, prog=None) -> int:
     sys.stdout.flush()   # stderr の失敗文が表の行の途中に割り込まないように
     for p_ in problems:
         print(f"検証できなかった資料: {p_['file']}: {p_['error']}", file=sys.stderr, flush=True)
-    pngs = [e.rel for e in entries if e.kind == "supported" and e.ext == ".png"]
-    if pngs:
-        print(f"画像 {len(pngs)}件は転記のため検証対象外: " + ", ".join(pngs))
+    # 単独PNG: 転記の正しさは見られないが、正本と元画像コピーの実体は見る（変換器1.7）
+    import hashlib
+    png_checks = []
+    for e in [x for x in entries if x.kind == "supported" and x.ext == ".png"]:
+        parent = e.rel.rsplit("/", 1)[0] + "/" if "/" in e.rel else ""
+        copy = args.md / (parent + f"media/{e.path.name}/{e.path.name}")
+        digest = hashlib.sha256(e.path.read_bytes()).hexdigest()
+        defects = []
+        if e.rel in collisions:
+            defects.append("出力パスが衝突します: " + ", ".join(collisions[e.rel]))
+        md = args.md / (e.rel + ".md")
+        if not md.is_file():
+            defects.append("変換MDがありません")
+        elif f"sha256: {digest}" not in md.read_text(encoding="utf-8", errors="replace"):
+            defects.append("冒頭 sha256 が元ファイルと一致しない（古いMDの疑い）")
+        if not copy.is_file():
+            defects.append(f"元画像のコピーがありません: {parent}media/{e.path.name}/{e.path.name}"
+                           "（変換器1.6以前の出力なら再変換）")
+        elif hashlib.sha256(copy.read_bytes()).hexdigest() != digest:
+            defects.append("元画像のコピーのハッシュが元ファイルと一致しない")
+        png_checks.append({"file": e.rel, "status": "png_copy", "image_checks": 2,
+                           "image_missing": len(defects), "image_missing_samples": defects,
+                           "transcript_verified": False})
+        if defects:
+            rc = 1
+            print(f"画像の不備: {e.rel}: " + "／".join(defects), file=sys.stderr, flush=True)
+    if png_checks:
+        print(f"画像 {len(png_checks)}件は元画像コピーのハッシュだけ検証（転記の正しさは対象外）: "
+              + ", ".join(x["file"] for x in png_checks))
     forge_tree.print_skipped(entries)
     print("pptxの読み順の正しさは検証できない。pdf の断片はページ単位の文字多重集合で、読み順・座標は保証しない。")
     print("画像は配置・参照の件数と抽出実体・転記の有無だけを見る（画像内の文字と転記の正しさは対象外）。")
@@ -2278,7 +2304,7 @@ def main(argv=None, prog=None) -> int:
         print("PDF照合は未実行（--pdf で実行。soffice と pdftotext が必要）。")
     out = args.json or (args.md / "_fidelity.json")
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(results + problems, ensure_ascii=False, indent=2), encoding="utf-8")
+    out.write_text(json.dumps(results + problems + png_checks, ensure_ascii=False, indent=2), encoding="utf-8")
     return rc
 
 

@@ -18,7 +18,7 @@ import zipfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-CONVERTER_VERSION = "1.6"
+CONVERTER_VERSION = "1.7"
 
 
 def src(file: str, locator: str) -> str:

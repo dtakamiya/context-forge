@@ -17,7 +17,7 @@ LibreOffice（`soffice`）と poppler（`pdftoppm` / `pdftotext`）も要るが�
 git clone https://github.com/dtakamiya/context-forge.git
 cd context-forge
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-.venv/bin/python tests/test_forge.py   # 125 passed が出れば導入できている
+.venv/bin/python tests/test_forge.py   # 128 passed が出れば導入できている
 ```
 
 ## 基本の使い方
@@ -57,7 +57,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 | `_fidelity.json` | `verify` の結果（欠落・余分・状態・画像・容器） |
 | `_image-priority.md` / `.json` | 画像転記の優先順位表。スコアは重要さの判定ではない |
 | `*.guide.md` | PPTの読みガイド。機械的部分とエージェント記入欄を分ける |
-| `media/`、`slide-images/` | 抽出画像とスライド画像。転記は `*.transcript.md` に書いて再変換 |
+| `media/`、`slide-images/` | 抽出画像・単独PNGの元画像コピーとスライド画像。転記は `*.transcript.md` に書いて再変換 |
 
 検証器は元資料を独立に走査し、定義した断片の欠落・余分、状態注記、画像、
 容器（スライド・シート・パーツ等の置き場所）を見る。ただし「欠落0・余分0」は

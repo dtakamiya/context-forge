@@ -25,8 +25,9 @@
 - pdf はページ単位の座標つき描画行（tools/forge/pdf_md.py）。パスワードが要るものは
   password_protected、全ページにテキスト層が無いもの（スキャン等）は MD（抽出できる画像があれば画像も）と
   喪失レポートを書いた上で no_text_layer の失敗に数える（空 MD で成功にしない）。
-- 単独の .png は転記ファイル（<out>/<相対パス>.transcript.md、無ければ資料の隣の
-  <資料名>.transcript.md）を取り込む。無ければ未変換と明記する。
+- 単独の .png は元バイト列を media/<資料名>/<資料名> へ写し、転記ファイル
+  （<out>/<相対パス>.transcript.md、無ければ資料の隣の <資料名>.transcript.md）を
+  取り込む。無ければ未変換と明記する。コピーはツール所有出力（増分のハッシュ対象）。
 - docx / xlsx / pptx / pdf の埋め込み画像は media/<資料名>/ へ抽出して転記置き場を示す
   （埋め込みブック内は media/<資料名>/embedded-<ハッシュ>/。--no-images はスライド
   画像化だけを止め、埋め込み画像の抽出は止めない）。
@@ -65,6 +66,9 @@ ROOT = Path(__file__).resolve().parent.parent
 def convert_image(path: Path, transcript: Path = None, rel: str = None) -> str:
     """画像はエージェント視覚読み取りの転記を入力に受ける。転記は解釈を含みうる。"""
     out = front_matter(path, "image", rel)
+    out.append(note(f"元画像のコピー: media/{path.name}/{path.name}"
+                    "（元バイト列そのまま。転記を原画像で確かめるため。"
+                    "コピーのハッシュは検証するが、転記の正しさは検証対象外）。"))
     if transcript is not None and transcript.exists():
         out.append(note("以下はエージェントによる視覚読み取りの転記であり、機械抽出ではない。"
                         "忠実度の機械検証の対象外（独立した抽出経路が無い）。"))
@@ -220,6 +224,8 @@ def main(argv=None, prog=None) -> int:
             else:   # .png
                 tr = transcript_for(e)[1] or args.transcript
                 text = convert_image(e.path, tr, e.rel)
+                media_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(e.path, media_dir / e.path.name)  # ツール所有出力として増分状態へ
                 stats = {"transcribed": bool(tr is not None and Path(tr).exists())}
             # 抽出画像: 今回の実体で置き換え、記録済みで今回無いものだけ消す
             # （状態が無い既存出力の不明ファイルは消さない。転記は対象外）

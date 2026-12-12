@@ -91,7 +91,14 @@ def _cell_repr(c, merge_of: dict, hidden_cols: set, formula, fill: str, raw: str
     if fill:
         tags.append(f"背景{fill}")
     if font:
-        tags.append(f"文字色{font}" + ("（白文字。背景が白なら見えない）" if font.startswith("FFFFFF") else ""))
+        white = ""
+        if font.startswith("FFFFFF"):
+            # solid背景が白以外と解決できたセルに定型警告を付けない。ただし条件付き書式・
+            # シート背景・描画は未評価なので、見えるとも隠れているとも断定しない
+            white = (f"（白文字。solid背景{fill}上）" if re.match(r"^[0-9A-F]{6}", fill or "")
+                     and not fill.startswith("FFFFFF")
+                     else "（白文字。背景が白なら見えない）")
+        tags.append(f"文字色{font}" + white)
     if c.comment:
         tags.append("コメントあり（行の直後）")
     rng = merge_of.get(c.coordinate)
@@ -439,6 +446,7 @@ def _sheet(ws, wsf, fname: str, book, display: dict, done: set = None, registry=
         if d["local"] == idx and d["name"] in ("_xlnm.Print_Titles", "_xlnm.Print_Area"):
             label = "印刷タイトル" if d["name"].endswith("Print_Titles") else "印刷範囲"
             out.append(note(f"{label}: {d['text']}（定義名 {d['name']}）"))
+    rows_at = len(out)       # 表の再掲がある場合、二重表現の注意を行表現の前へ入れる位置
     merge_of, interior = {}, {}
     for r in ws.merged_cells.ranges:
         anchor = f"{get_column_letter(r.min_col)}{r.min_row}"
@@ -472,8 +480,13 @@ def _sheet(ws, wsf, fname: str, book, display: dict, done: set = None, registry=
                 out.append("> " + cell_text(c.comment.text or ""))
         rows_for_table.append([cell_text(_fmt(c.value)) if c.value is not None else "" for c in row])
     if not merged and not hcols and not hrows and len(rows_for_table) > 1:
+        out.insert(rows_at, note("このシートは同じセルの二つの表現を持つ（行単位表現と、末尾の"
+                                 "GFM表の再掲）。件数・集計はどちらか一方だけを使うこと"
+                                 "（両方数えると2倍になる）。正本は行単位表現。"))
         out += ["", src(fname, f"シート「{ws.title}」表（行単位表現の再掲）"),
-                note("上の行単位表現と同内容の表。値の重複は表示用で、正本は行単位表現。")]
+                note("二重表現の2回目: 上の行単位表現と同内容の表で、別のセルではない。"
+                     "件数・集計は行単位表現とこの表のどちらか一方だけを使うこと"
+                     "（両方数えると2倍になる）。正本は行単位表現。")]
         out += md_table(rows_for_table)
     if root is None:
         out.append(note("シートXMLを特定できないため、塗り・データ検証・条件付き書式は未出力。"))

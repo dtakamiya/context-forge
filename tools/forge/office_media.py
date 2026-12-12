@@ -514,6 +514,14 @@ def placement_notes(registered) -> list:
     return out
 
 
+def _counts_note(registry: Registry) -> str:
+    ms = summary(registry)
+    return note(f"画像の件数: 配置{ms['placements']}件／メディア参照{ms['media_references']}件／"
+                f"転記対象の一意バイト列{ms['unique_media']}件／一覧項目{len(registry.entries)}件"
+                "（外部・参照切れ・記録のみを含む）。配置注記や参照の出現回数を"
+                "一意画像数と読まないこと（同じバイト列の繰り返しと、1配置の複数参照がある）。")
+
+
 def media_section(registry: Registry, fname: str, media_prefix: str,
                   fallback_parts=()) -> list:
     """末尾の画像一覧（pptx と同じ形）＋一覧に出ないメディアの列挙。"""
@@ -530,7 +538,8 @@ def media_section(registry: Registry, fname: str, media_prefix: str,
                 "OLE代替表示は記録のみ。表示用参照の無い配置は配置ごとに1項目）。"
                 "画像内の文字は正本に機械抽出していない（SVGの<text>は件数だけ）。"
                 "転記はエージェントの視覚読み取りで、正本には取り込まない。"
-                "転記の順序の材料は出力ルートの _image-priority.md / .json")]
+                "転記の順序の材料は出力ルートの _image-priority.md / .json"),
+           _counts_note(registry)]
     for e in registry.entries:
         refs = ", ".join(f"{p.location}" + (f"[{role}]" if role else "") for role, p in e.refs)
         out.append(src(fname, f"画像 {e.part}"))

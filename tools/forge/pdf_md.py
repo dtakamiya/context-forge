@@ -743,6 +743,14 @@ def _convert(path: Path, media_dir, stats: PdfStats, rel: str = None):
         if i in per_page:
             out.append(struct_heading("注釈・リンク", 3))
             out += per_page[i]
+    if stats.images:
+        uniq = {r["extracted"] for r in stats.images if r["extracted"]}
+        un = sum(1 for r in stats.images if r["reason"])
+        out += ["", struct_heading("画像の件数", 2),
+                note(f"画像の件数: 配置{len(stats.images)}件／抽出できた一意バイト列{len(uniq)}件／"
+                     f"未抽出の配置{un}件。ページごとの配置注記の出現回数を一意画像数と"
+                     "読まないこと（同じバイト列が複数ページ・複数箇所に出ることがある。"
+                     "出力先未指定では一意バイト列は0と数える）。")]
     if tail:
         out.append("")
         out += tail

@@ -16,7 +16,10 @@
     "transcribed": 1,
     "unchecked": 0,
     "unavailable": 0,
-    "undecodable": 0
+    "undecodable": 0,
+    "unique_targets": 4,
+    "target_placement_references": 5,
+    "unavailable_placements": 0
   },
   "images": [
     {
@@ -271,7 +274,7 @@
         }
       ],
       "status": "transcribed",
-      "path": null,
+      "path": "media/flow.png/flow.png",
       "transcript_path": "flow.png.transcript.md",
       "source": "flow.png",
       "alt_texts": [],

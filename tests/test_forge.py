@@ -1088,7 +1088,8 @@ def test_cli_recursive_tree_same_name_skips_and_failure():
         rc = context_forge.main(["verify", "--src", str(src), "--md", str(out)])
         res = json.loads((out / "_fidelity.json").read_text(encoding="utf-8"))
         assert rc == 1
-        assert [r["file"] for r in res if r.get("status")] == ["壊れた.docx"]
+        assert [r["file"] for r in res if r.get("status") and r["status"] != "png_copy"] == ["壊れた.docx"]
+        assert [r for r in res if r.get("status") == "png_copy"][0]["image_missing"] == 0
         ok = [r for r in res if not r.get("status")]
         assert {r["file"] for r in ok} == {"業務/要件.docx", "別部署/要件.docx",
                                            "業務/詳細/フロー.pptx", "台帳.xlsx"}
@@ -3588,6 +3589,61 @@ def test_index_clues_in_index_and_incremental_reuse():
         rc, err = _convert(src, out)              # 増分再利用でも索引は組み直る
         assert rc == 1 and "再利用" in err
         assert (out / "_index.md").read_text(encoding="utf-8") == index
+
+
+def test_small_fixes_png_copy_incremental_and_verify():
+    import contextlib, io, json, shutil
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d); src, out = d / "src", d / "out"; (src / "図").mkdir(parents=True)
+        shutil.copy(SAMPLE / "flow.png", src / "図" / "流れ.png")
+        rc, _ = _convert(src, out); assert rc == 0
+        copy = out / "図" / "media" / "流れ.png" / "流れ.png"
+        assert copy.read_bytes() == (src / "図" / "流れ.png").read_bytes()
+        assert "元画像のコピー: media/流れ.png/流れ.png" in (out / "図" / "流れ.png.md").read_text(encoding="utf-8")
+        pr = json.loads((out / "_image-priority.json").read_text(encoding="utf-8"))
+        assert pr["images"][0]["path"] == "図/media/流れ.png/流れ.png"
+        assert pr["summary"]["unique_targets"] == 1 and pr["summary"]["target_placement_references"] == 1
+        def verify():
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                return vf.main(["--src", str(src), "--md", str(out)])
+        assert verify() == 0
+        copy.write_bytes(b"tampered")
+        assert verify() == 1                      # コピー改変は検証で落ちる
+        rc, err = _convert(src, out)              # 増分も所有出力の改変を検出して直す
+        assert rc == 0 and "再利用" not in err and copy.read_bytes() == (src / "図" / "流れ.png").read_bytes()
+        rc, err = _convert(src, out); assert rc == 0 and "再利用" in err
+        (src / "図" / "流れ.png").unlink()
+        (src / "図" / "流れ.png.transcript.md").write_text("残す転記\n", encoding="utf-8")
+        rc, _ = _convert(src, out, "--allow-empty"); assert rc == 0 and not copy.exists()
+
+
+def test_small_fixes_xlsx_white_on_color_and_double_representation():
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d); wb = Workbook(); ws = wb.active
+        ws["A1"], ws["B1"], ws["A2"], ws["B2"] = "見出し", "白地の白", "甲", "乙"
+        ws["A1"].font = Font(color="FFFFFFFF"); ws["A1"].fill = PatternFill("solid", fgColor="FF1F3864")
+        ws["B1"].font = Font(color="FFFFFFFF")
+        wb.save(d / "x.xlsx")
+        md = xlsx_md.convert(d / "x.xlsx")
+        assert "文字色FFFFFF（白文字。solid背景1F3864上）" in md
+        assert "B1=白地の白 {文字色FFFFFF（白文字。背景が白なら見えない）}" in md
+        assert md.index("同じセルの二つの表現") < md.index("- 行1:")
+        assert "二重表現の2回目" in md and "両方数えると2倍" in md
+        (d / "x.xlsx.md").write_text(md, encoding="utf-8")
+        r = vf.check_one(d / "x.xlsx", d / "x.xlsx.md")
+        assert r["missing"] == 0 and r["residue_chars"] == 0 and r["state_missing"] == 0, r
+
+
+def test_small_fixes_image_counts_distinguish_placements_and_unique():
+    md = _pptx()   # 同じ画像の再配置を含むサンプル
+    mt = re.search(r"画像の件数: 配置(\d+)件／メディア参照(\d+)件／転記対象の一意バイト列(\d+)件", md)
+    assert mt and int(mt.group(1)) > int(mt.group(3)), mt
+    assert "出現回数を一意画像数と読まない" in md
+    from forge import pdf_md
+    pdf = pdf_md.convert(SAMPLE / "loan-guide.pdf")
+    assert re.search(r"画像の件数: 配置\d+件／抽出できた一意バイト列0件／未抽出の配置\d+件", pdf)
 
 
 if __name__ == "__main__":

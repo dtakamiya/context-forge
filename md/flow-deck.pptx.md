@@ -1,4 +1,4 @@
-<!-- forge-md 1.6 | source: flow-deck.pptx | type: pptx | sha256: ff4282d60102f8c55fcaea0c78504b2356a7992dbc3803c48781e590381a3d0c -->
+<!-- forge-md 1.7 | source: flow-deck.pptx | type: pptx | sha256: ff4282d60102f8c55fcaea0c78504b2356a7992dbc3803c48781e590381a3d0c -->
 > 【変換器】このファイルは元資料の忠実な文字起こしである。要約・言い換え・補完はしていない。原文以外の可視文言は『> 【変換器】』行と『〔…〕』見出しだけ。出所は <!-- src: --> コメント。
 > 【変換器】文書プロパティ（docProps。本文ではなく、ファイルに保存されたメタデータ。本文中の版表示と食い違うことがあり、どちらが正しいかは判定しない）: description=generated using python-pptx; lastModifiedBy=Steve Canny; revision=1; created=2013-01-27T09:14:16Z; modified=2013-01-27T09:15:58Z; Application=Microsoft Macintosh PowerPoint; AppVersion=14.0000
 
@@ -308,6 +308,7 @@ QRコードと社員証を読取
 
 ## 〔画像一覧〕
 > 【変換器】p:pic をメディア単位にまとめた一覧。同じバイト列の画像は1つにまとめ、参照箇所と参照の種類を並べる（表示用は a:blip と asvg:svgBlip の2経路があり、両方ある配置は両方出す。a14:imgLayer は記録のみ。表示用参照の無い配置は配置ごとに1項目）。画像内の文字は正本に機械抽出していない（SVGの<text>は件数だけ）。転記はエージェントの視覚読み取りで、正本には取り込まない
+> 【変換器】画像の件数: 配置3件／メディア参照3件／転記対象の一意バイト列2件／一覧項目2件（外部・参照切れ・記録のみを含む）。配置注記や参照の出現回数を一意画像数と読まないこと（同じバイト列の繰り返しと、1配置の複数参照がある）。
 <!-- src: flow-deck.pptx | 画像 ppt/media/image1.png -->
 > 【変換器】メディア=ppt/media/image1.png sha256先頭16=e6740b554e1bc039 320x200画素; 抽出先=media/flow-deck.pptx/e6740b554e1bc039.png; 転記なし（置き場=media/flow-deck.pptx/e6740b554e1bc039.transcript.md）; 参照=2箇所（スライド6 id=3[a:blip], スライド6 id=4[a:blip]）
 <!-- src: flow-deck.pptx | 画像 ppt/media/image2.png -->

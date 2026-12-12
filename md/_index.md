@@ -10,15 +10,15 @@
 
 | 資料 | 状態 | 正本 | ガイド | 画像・転記 | 喪失の要点（非0のみ） | 人間の判断待ち |
 |---|---|---|---|---|---|---|
-| `flow-deck.pptx` | 変換済み | [正本](flow-deck.pptx.md) | 無し | 転記対象2（済み0/未転記2）、[抽出画像](media/flow-deck.pptx/)、[スライド画像6枚](slide-images/) | images=3, media_files=2, connectors_unconnected=2, connector_open_endpoints=4, arrow_shape_endpoints=4, slides_without_detected_lanes=4, image_transcripts=2 | 未転記の画像2件（どこまで転記するかは用途で決める） |
-| `flow.png` | 変換済み | [正本](flow.png.md) | - | 転記対象1（済み1/未転記0） | 数えた範囲では無し | - |
-| `loan-guide.pdf` | 変換済み | [正本](loan-guide.pdf.md) | - | 転記対象1（済み0/未転記1）、[抽出画像](media/loan-guide.pdf/) | image_transcripts=1, vector_graphics=8, hidden_or_offpage_chars=33 | 未転記の画像1件（どこまで転記するかは用途で決める） |
+| `flow-deck.pptx` | 変換済み | [正本](flow-deck.pptx.md) | 無し | 転記対象の一意バイト列2（配置参照3、済み0/未転記2）、[抽出画像](media/flow-deck.pptx/)、[スライド画像6枚](slide-images/) | images=3, media_files=2, connectors_unconnected=2, connector_open_endpoints=4, arrow_shape_endpoints=4, slides_without_detected_lanes=4, image_transcripts=2 | 未転記の画像2件（どこまで転記するかは用途で決める） |
+| `flow.png` | 変換済み | [正本](flow.png.md) | - | 転記対象の一意バイト列1（配置参照1、済み1/未転記0）、[抽出画像](media/flow.png/) | 数えた範囲では無し | - |
+| `loan-guide.pdf` | 変換済み | [正本](loan-guide.pdf.md) | - | 転記対象の一意バイト列1（配置参照1、済み0/未転記1）、[抽出画像](media/loan-guide.pdf/) | image_transcripts=1, vector_graphics=8, hidden_or_offpage_chars=33 | 未転記の画像1件（どこまで転記するかは用途で決める） |
 | `loan-ledger.xlsx` | 変換済み | [正本](loan-ledger.xlsx.md) | - | - | non_solid_filled_cells=1 | - |
 | `numbering.docx` | 変換済み | [正本](numbering.docx.md) | - | - | unsupported_numbering=1, fields_without_result=1, unanchored_comments=1 | - |
 | `requirements.docx` | 変換済み | [正本](requirements.docx.md) | - | - | 数えた範囲では無し | - |
 | `requirements.xlsx` | 変換済み | [正本](requirements.xlsx.md) | - | - | other_text_formatting=40 | - |
 
-喪失は「数えた範囲」で、非0が無いことは何も失っていない意味ではない（数え方と分母は `_loss.json`、限界の正本は docs/limitations.md）。画像の件数は一意バイト列で、転記の順序の材料は `_image-priority.md`（スコアは重要さの判定ではない）。
+喪失は「数えた範囲」で、非0が無いことは何も失っていない意味ではない（数え方と分母は `_loss.json`、限界の正本は docs/limitations.md）。画像は一意バイト列と配置参照を分けて示し（注記の出現回数は一意数ではない）、転記の順序の材料は `_image-priority.md`（スコアは重要さの判定ではない）。
 
 ## 資料の手がかり（機械抽出。正本ではない）
 

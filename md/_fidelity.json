@@ -7,7 +7,7 @@
     "missing": 0,
     "coverage_pct": 100.0,
     "order_reversals": null,
-    "converter_lines": 122,
+    "converter_lines": 123,
     "residue_chars": 0,
     "residue_sample": "",
     "missing_samples": [],
@@ -30,6 +30,10 @@
       "media_files": 2,
       "definition": "配置・参照の件数、抽出ファイルのハッシュ、転記の有無、代替テキスト。画像内の文字・配置サイズ・優先順位表のスコアは対象外"
     },
+    "container_checks": 81,
+    "container_missing": 0,
+    "container_missing_samples": [],
+    "container_unchecked": 0,
     "pdf_format": null,
     "pdf": {
       "status": "not_requested"
@@ -43,7 +47,7 @@
     "missing": 0,
     "coverage_pct": 100.0,
     "order_reversals": null,
-    "converter_lines": 32,
+    "converter_lines": 34,
     "residue_chars": 0,
     "residue_sample": "",
     "missing_samples": [],
@@ -63,6 +67,10 @@
       "unchecked_no_output": 0,
       "definition": "pypdf のコンテンツストリーム走査による配置数・画素数、抽出ファイルのハッシュ、転記の有無。未抽出の理由の妥当性と画像内の文字は対象外"
     },
+    "container_checks": 15,
+    "container_missing": 0,
+    "container_missing_samples": [],
+    "container_unchecked": 0,
     "pdf_format": {
       "pages": 3,
       "pages_with_diff": 0,
@@ -88,7 +96,7 @@
     "missing": 0,
     "coverage_pct": 100.0,
     "order_reversals": 0,
-    "converter_lines": 43,
+    "converter_lines": 44,
     "residue_chars": 0,
     "residue_sample": "",
     "missing_samples": [],
@@ -111,6 +119,10 @@
       "media_files": 0,
       "definition": "配置・参照の件数、抽出ファイルのハッシュ、転記の有無、代替テキスト。画像内の文字・配置サイズ・優先順位表のスコアは対象外"
     },
+    "container_checks": 43,
+    "container_missing": 0,
+    "container_missing_samples": [],
+    "container_unchecked": 0,
     "pdf_format": null,
     "pdf": {
       "status": "not_requested"
@@ -147,6 +159,10 @@
       "media_files": 0,
       "definition": "配置・参照の件数、抽出ファイルのハッシュ、転記の有無、代替テキスト。画像内の文字・配置サイズ・優先順位表のスコアは対象外"
     },
+    "container_checks": 32,
+    "container_missing": 0,
+    "container_missing_samples": [],
+    "container_unchecked": 0,
     "pdf_format": null,
     "pdf": {
       "status": "not_requested"
@@ -183,6 +199,10 @@
       "media_files": 0,
       "definition": "配置・参照の件数、抽出ファイルのハッシュ、転記の有無、代替テキスト。画像内の文字・配置サイズ・優先順位表のスコアは対象外"
     },
+    "container_checks": 196,
+    "container_missing": 0,
+    "container_missing_samples": [],
+    "container_unchecked": 0,
     "pdf_format": null,
     "pdf": {
       "status": "not_requested"
@@ -219,9 +239,21 @@
       "media_files": 0,
       "definition": "配置・参照の件数、抽出ファイルのハッシュ、転記の有無、代替テキスト。画像内の文字・配置サイズ・優先順位表のスコアは対象外"
     },
+    "container_checks": 324,
+    "container_missing": 0,
+    "container_missing_samples": [],
+    "container_unchecked": 0,
     "pdf_format": null,
     "pdf": {
       "status": "not_requested"
     }
+  },
+  {
+    "file": "flow.png",
+    "status": "png_copy",
+    "image_checks": 2,
+    "image_missing": 0,
+    "image_missing_samples": [],
+    "transcript_verified": false
   }
 ]

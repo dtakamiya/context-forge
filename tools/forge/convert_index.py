@@ -155,7 +155,7 @@ def build(out: Path, entries, results: dict, not_attempted, warnings,
         lines.append("対象の資料は無い。")
     lines += ["", "喪失は「数えた範囲」で、非0が無いことは何も失っていない意味ではない"
               "（数え方と分母は `_loss.json`、限界の正本は docs/limitations.md）。"
-              "画像の件数は一意バイト列で、転記の順序の材料は `_image-priority.md`"
+              "画像は一意バイト列と配置参照を分けて示し（注記の出現回数は一意数ではない）、転記の順序の材料は `_image-priority.md`"
               "（スコアは重要さの判定ではない）。", ""]
     if clue_rows:
         lines += ["## 資料の手がかり（機械抽出。正本ではない）", "",
@@ -194,7 +194,8 @@ def _images_text(out, e, res, media_rel, expected_transcripts, todo) -> str:
     done_n = sum(1 for r in images if r.get("status") == "transcribed")
     parts = []
     if images or unavailable:
-        parts.append(f"転記対象{len(images)}（済み{done_n}/未転記{todo_n}）")
+        refs_n = sum(len(r.get("placements") or []) for r in images)
+        parts.append(f"転記対象の一意バイト列{len(images)}（配置参照{refs_n}、済み{done_n}/未転記{todo_n}）")
         if unavailable:
             parts.append(f"転記できない・対象外{len(unavailable)}")
     if (out / media_rel).is_dir():
