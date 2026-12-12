@@ -2304,7 +2304,8 @@ def main(argv=None, prog=None) -> int:
         print("PDF照合は未実行（--pdf で実行。soffice と pdftotext が必要）。")
     out = args.json or (args.md / "_fidelity.json")
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(results + problems + png_checks, ensure_ascii=False, indent=2), encoding="utf-8")
+    with open(out, "w", encoding="utf-8", newline="\n") as f:   # WindowsでもLF
+        f.write(json.dumps(results + problems + png_checks, ensure_ascii=False, indent=2))
     return rc
 
 

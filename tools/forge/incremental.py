@@ -54,7 +54,8 @@ def atomic_write_text(p: Path, text: str) -> None:
     p.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".forge-tmp-", dir=str(p.parent))
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        # newline="\n": WindowsでもLF（正本のバイト列を環境依存にしない）
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
         os.replace(tmp, p)
     except BaseException:

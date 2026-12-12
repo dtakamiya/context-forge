@@ -3646,6 +3646,76 @@ def test_small_fixes_image_counts_distinguish_placements_and_unique():
     assert re.search(r"画像の件数: 配置\d+件／抽出できた一意バイト列0件／未抽出の配置\d+件", pdf)
 
 
+def test_trial_report_counts_only_no_names_or_text():
+    """匿名試用レポート: 名前・本文・パス・ハッシュ・エラー文面を仕込んでも出ない。"""
+    import json
+    import forge_trial
+    secret = "極秘案件アルファ"
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        (d / "_convert-report.json").write_text(json.dumps({
+            "recursive": True,
+            "converted": [f"{secret}/要件定義書.docx", "台帳.xlsx", "図.png"],
+            "skipped": [{"file": f"{secret}.doc", "reason": "未対応の形式（.doc。対応は .docx）"},
+                        {"file": f"{secret}.zzzproj", "reason": "未対応の形式（.zzzproj）"},
+                        {"file": "~$台帳.xlsx", "reason": "Office 一時ファイル（~$）"},
+                        {"file": secret, "reason": f"知らない理由 {secret}"}],
+            "failed": [{"file": f"{secret}.docx", "status": "tracked_changes",
+                        "error": f"変更履歴 {secret}", "stale_output_present": True},
+                       {"file": "壊れた.xlsx",
+                        "error": f"Office ファイルとして開けません（zip でない）（{secret}）"},
+                       {"file": "謎.pdf", "error": f"想定外 {secret}"}],
+            "warnings": [{"file": "a.docx", "warning": f"同一内容（sha256 一致）: {secret}"}],
+            "not_attempted": [secret]}, ensure_ascii=False), encoding="utf-8")
+        (d / "_loss.json").write_text(json.dumps({
+            f"{secret}.docx": {"comments": {"count": 3, "method": secret},
+                               f"秘密項目{secret}": {"count": 9}},
+            "b.xlsx": {"comments": {"count": 2}, "images": {"count": "多い"}}},
+            ensure_ascii=False), encoding="utf-8")
+        (d / "_fidelity.json").write_text(json.dumps([
+            {"file": f"{secret}.docx", "kind": "docx", "fragments": 10, "matched": 9,
+             "missing": 1, "missing_samples": [secret], "residue_chars": 0,
+             "residue_sample": secret, "container_missing": 2, "source_hash_ok": False,
+             "pdf": {"status": "skipped", "reason": secret}},
+            {"file": "図.png", "status": "png_copy", "image_checks": 2, "image_missing": 1},
+            {"file": secret, "status": f"知らない{secret}", "error": secret}],
+            ensure_ascii=False), encoding="utf-8")
+        (d / "_image-priority.json").write_text(json.dumps({
+            "summary": {"documents": 3, "untranscribed": 5, "unique_targets": 6},
+            "images": [{"document": secret, "alt_texts": [secret],
+                        "sha16": "deadbeefdeadbeef", "path": f"media/{secret}.png"}]},
+            ensure_ascii=False), encoding="utf-8")
+        (d / "_convert-state.json").write_text(json.dumps({"documents": {
+            f"{secret}.docx": {"fingerprint": {"source_sha256": "a" * 64, "tool": {
+                "converter_version": "1.7", "code_sha256": "b" * 64,
+                "packages": {"openpyxl": "3.1.5", "lxml": secret}}}}}}),
+            encoding="utf-8")
+        rep = forge_trial.build(d, convert_seconds=12.5)
+        text = json.dumps(rep, ensure_ascii=False)
+        for leak in (secret, "要件定義書", "台帳", "deadbeef", "a" * 64, "zzzproj",
+                     "変更履歴", "想定外", "知らない"):
+            assert leak not in text, leak
+        c = rep["convert"]
+        assert c["converted"] == 3 and c["converted_by_format"] == {"docx": 1, "png": 1, "xlsx": 1}
+        assert c["skipped_by_reason"]["unsupported_format"] == 2
+        assert c["skipped_by_extension"]["other"] == 1 and c["skipped_by_extension"]["doc"] == 1
+        assert c["failed_by_kind"] == {"not_office_zip_or_corrupt": 1, "other": 1,
+                                       "tracked_changes": 1}
+        assert c["failed_with_stale_output"] == 1 and c["not_attempted"] == 1
+        assert rep["loss"]["nonzero"]["comments"] == {"total": 5, "documents": 2}
+        assert rep["loss"]["unknown_items"] == 1
+        v = rep["verify"]
+        assert v["by_format"]["docx"]["missing"] == 1
+        assert v["by_format"]["docx"]["documents_with_defects"] == 1
+        assert v["by_format"]["png"]["image_missing"] == 1
+        assert v["source_hash_mismatch"] == 1 and v["problems_by_status"]["other"] == 1
+        assert rep["images"]["untranscribed"] == 5 and rep["seconds"]["convert"] == 12.5
+        assert rep["environment"]["converter_versions_in_output"] == {"1.7": 1}
+        assert rep["environment"]["packages"] == {"openpyxl": ["3.1.5"]}
+        assert forge_trial.main(["--md", str(d), "--out", str(d / "r.json")]) == 0
+        assert forge_trial.main(["--md", str(d / "無い")]) == 2
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:

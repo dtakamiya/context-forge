@@ -59,7 +59,8 @@ def main(argv=None, prog=None) -> int:
                 rc = 1
                 continue
             dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_text(text, encoding="utf-8")
+            with open(dest, "w", encoding="utf-8", newline="\n") as f:   # WindowsでもLF
+                f.write(text)
             print(f"{e.rel} -> {dest}")
         if not pptxs:
             print("対象の pptx がありません。")

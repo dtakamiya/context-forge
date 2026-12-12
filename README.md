@@ -12,12 +12,14 @@
 前提: Git、Python 3.9 以上。スライド画像化と描画照合（`verify --pdf`）には
 LibreOffice（`soffice`）と poppler（`pdftoppm` / `pdftotext`）も要るが、
 無くても変換と検証はでき、理由が結果に残る。
+Windowsは実機未検証（`context-forge.cmd` と注意点は
+[docs/practical-trial.md](docs/practical-trial.md)）。
 
 ```bash
 git clone https://github.com/dtakamiya/context-forge.git
 cd context-forge
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-.venv/bin/python tests/test_forge.py   # 128 passed が出れば導入できている
+.venv/bin/python tests/test_forge.py   # 129 passed が出れば導入できている
 ```
 
 ## 基本の使い方
@@ -100,6 +102,8 @@ cp -R skills/context-forge ~/.claude/skills/
 - [docs/limitations.md](docs/limitations.md) — 限界と既知の不具合の正本
 - [docs/details.md](docs/details.md) — CLIの細部、形式ごとの仕様、移行メモ、サンプル結果
 - [docs/reading-guide.md](docs/reading-guide.md) — 読みガイドと画像転記の手順
+- [docs/practical-trial.md](docs/practical-trial.md) — 実務試用の手順書（環境別の導入、
+  小さく試す順序、件数と種別だけの匿名レポート `trial-report`、持ち帰りチェック表）
 - `docs/*-2026-12-*.md` — 段ごとの実測・独立検証の記録
 
 同梱サンプルは完全な架空（社内備品貸出）で、実資料は使っていない。
