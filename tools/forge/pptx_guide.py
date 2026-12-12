@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from pathlib import Path
 
@@ -123,6 +124,7 @@ def template(path: Path, md_dir: Path) -> str:
     by_shape = media.by_shape(med)
     imgs = _image_files(md_dir, path.stem)
     out = [f"# 読みガイド: {path.name}", "",
+           f"<!-- forge-guide source-sha256: {hashlib.sha256(path.read_bytes()).hexdigest()} -->",
            "**これは解釈であって正本ではない。** 正本は忠実MD"
            f"（`{path.name}.md`）とスライド画像で、食い違ったら正本が勝つ。",
            "`forge:mechanical` の中は変換器が機械的に出した事実の要約、"
@@ -226,8 +228,14 @@ def verify(guide_text: str, md_text: str) -> dict:
                     wrong.append(f"スライド{num}欄: [スライド{a} 図形id={b}]")
                 if (int(a), int(b)) not in known:
                     bad.append(f"[スライド{a} 図形id={b}]")
-    return {"citations": cites, "unknown_ids": sorted(set(bad)), "uncited_lines": uncited,
+    gm = re.search(r"<!-- forge-guide source-sha256: ([0-9a-f]{64}) -->", guide_text)
+    cm = re.search(r"<!-- forge-md [^|]*\| source: .*? \| type: [^|]*\| sha256: ([0-9a-f]{64}) -->", md_text)
+    # 資料が変わった後のガイドは、引用idがたまたま残っていても古い解釈。不合格にして更新を促す
+    # （変換器はガイドを消さず・直さない。印の無い旧雛形は版不明として報告だけ）
+    version = ("unknown" if not gm or not cm else
+               "current" if gm.group(1) == cm.group(1) else "stale")
+    return {"citations": cites, "source_version": version, "unknown_ids": sorted(set(bad)), "uncited_lines": uncited,
             "uncited_bullets": uncited,   # 旧名（中身は地の文も含む全行）
             "html_comments": comments, "wrong_slide_citations": sorted(set(wrong)),
             "slides_written": written, "slides_empty": empty,
-            "ok": not bad and not uncited and not comments and not wrong}
+            "ok": not bad and not uncited and not comments and not wrong and version != "stale"}

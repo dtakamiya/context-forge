@@ -11,9 +11,11 @@
 """
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -43,6 +45,8 @@ class PptxStats:
     slide_sizes: dict = field(default_factory=dict)   # スライド番号 -> (幅, 高さ) EMU（優先順位表用）
     hidden_slides: list = field(default_factory=list)
     embedded_books: list = field(default_factory=list)
+    slide_images: list = field(default_factory=list)  # 今回生成したPNG名（対応付け中止分も含む）
+    slide_image_status: str = "not_requested"  # rendered / missing_tools / failed / not_requested
 
 
 def _center(b):
@@ -269,26 +273,53 @@ def _shape_block(s, slide, fname, lane, ctx) -> list:
 
 
 def render_images(pptx: Path, outdir: Path):
-    """soffice + pdftoppm があれば全スライドをPNG化。無ければ (None, 理由)。"""
+    """soffice + pdftoppm があれば全スライドをPNG化。無ければ (None, 理由)。
+
+    描画は一時フォルダで行い、成功したときだけ <stem>-<番号>.png を丸ごと
+    置き換える（短くなった資料の古いPNGと混ざって枚数が合う事故を防ぐ。
+    この名前空間と旧版の <stem>.pdf はツール所有）。描画PDFは中間物として
+    残さない: 資料と LibreOffice から再生成でき、生成時刻等でバイト列が
+    変わり、大きく、正本でもない。引き換えに、PDFのテキスト層が要るときは
+    soffice のある環境で描き直す（verify --pdf は元々自分で描画する）。
+    失敗の理由に一時パスやコマンド列を入れない（同じ失敗で同じ文言にする）。
+    """
     soffice = shutil.which("soffice") or shutil.which("libreoffice")
     ppm = shutil.which("pdftoppm")
     if not soffice or not ppm:
         miss = [n for n, v in (("soffice", soffice), ("pdftoppm", ppm)) if not v]
         return None, "、".join(miss) + " が見つからないためスキップ"
     outdir.mkdir(parents=True, exist_ok=True)
-    try:
-        subprocess.run([soffice, "--headless", "--convert-to", "pdf", "--outdir", str(outdir), str(pptx)],
-                       check=True, capture_output=True, timeout=180)
-        pdf = outdir / (pptx.stem + ".pdf")
-        subprocess.run([ppm, "-png", "-r", "80", str(pdf), str(outdir / pptx.stem)],
-                       check=True, capture_output=True, timeout=180)
-    except (subprocess.SubprocessError, OSError) as e:
-        return None, f"画像化に失敗: {e}"
-    import re as _re
-    got = [(int(mt.group(1)), q) for q in outdir.glob(pptx.stem + "-*.png")
-           if (mt := _re.fullmatch(_re.escape(pptx.stem) + r"-(\d+)\.png", q.name))]
-    return [q for _, q in sorted(got)], ""
-
+    pattern = re.compile(re.escape(pptx.stem) + r"-(\d+)\.png")
+    with tempfile.TemporaryDirectory(prefix=".forge-render-", dir=str(outdir)) as d:
+        tmp = Path(d)
+        for label, cmd in (("soffice", [soffice, "--headless", "--convert-to", "pdf",
+                                        "--outdir", str(tmp), str(pptx)]),
+                           ("pdftoppm", None)):
+            if cmd is None:
+                pdf = tmp / (pptx.stem + ".pdf")
+                if not pdf.is_file():
+                    return None, "画像化に失敗: soffice がPDFを出力しなかった"
+                cmd = [ppm, "-png", "-r", "80", str(pdf), str(tmp / pptx.stem)]
+            try:
+                r = subprocess.run(cmd, capture_output=True, timeout=180)
+            except subprocess.TimeoutExpired:
+                return None, f"画像化に失敗: {label} が180秒でタイムアウト"
+            except OSError as e:
+                return None, f"画像化に失敗: {label} を実行できない（{e.strerror or type(e).__name__}）"
+            if r.returncode:
+                return None, f"画像化に失敗: {label} が終了コード{r.returncode}"
+        got = sorted((int(mt.group(1)), q) for q in tmp.glob(pptx.stem + "-*.png")
+                     if (mt := pattern.fullmatch(q.name)))
+        if not got:
+            return None, "画像化に失敗: pdftoppm がPNGを出力しなかった"
+        for q in outdir.iterdir():
+            if q.is_file() and (pattern.fullmatch(q.name) or q.name == pptx.stem + ".pdf"):
+                q.unlink()
+        placed = []
+        for _, q in got:
+            os.replace(q, outdir / q.name)
+            placed.append(outdir / q.name)
+        return placed, ""
 
 # MD からの相対参照。画像は MD と同じフォルダの slide-images/ に生成される
 # （再帰変換でも資料ごとのフォルダに付くので、別フォルダの同名資料と衝突しない）。
@@ -329,15 +360,18 @@ def convert_with_stats(path: Path, image_dir: Path = None, media_dir: Path = Non
             # 非表示スライド等でPDFのページ数と食い違うと、スライドとの対応がずれる。対応付けない。
             # ただし生成したファイルは実在する。「未生成」と書くと実体と違う（ブラインド検証の発見）。
             unlinked, imgs = imgs, None
+    stats.slide_images = [q.name for q in (imgs or unlinked)]
+    stats.slide_image_status = ("not_requested" if image_dir is None else
+                                "rendered" if stats.slide_images else
+                                "missing_tools" if "見つからない" in why else "failed")
     if unlinked:
-        pdf = image_dir / (path.stem + ".pdf")
         out.append(note(f"スライド画像: {len(unlinked)}枚を {IMG_REL_DIR}/ に生成したが、"
                         f"スライド数{len(slides)}と食い違うため各スライドへは対応付けていない"
                         "（非表示スライド等でPDFのページ数がずれる。ファイルは残っている: "
                         + ", ".join(q.name for q in unlinked)
-                        + (f" と {pdf.name}" if pdf.exists() else "") + "。何ページ目が何スライドかは未確定）"))
+                        + "。描画PDFは中間物として残していない。何ページ目が何スライドかは未確定）"))
     else:
-        left = sorted(q.name for q in image_dir.glob(path.stem + "*")) if image_dir and image_dir.is_dir() else []
+        left = sorted(q.name for q in image_dir.iterdir() if q.name.startswith(path.stem)) if image_dir and image_dir.is_dir() else []
         out.append(note("スライド画像: " + (f"{len(imgs)}枚を {IMG_REL_DIR}/ に生成" if imgs
                         else f"未生成（{why}）。"
                         + (f"ただし {IMG_REL_DIR}/ に同名のファイルが残っている（今回の生成ではない: "

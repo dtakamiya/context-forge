@@ -31,10 +31,10 @@ OCR は導入しない。文字らしさは既存依存の Pillow で取れる�
 """
 from __future__ import annotations
 
-import json
 import math
 from pathlib import Path
 
+from .incremental import atomic_write_json, atomic_write_text
 from .markup import cell_text
 from .pptx_media import probe_image
 
@@ -405,9 +405,9 @@ def write(out_dir: Path, images, unavailable, documents: int) -> dict:
                "unchecked": sum(1 for r in images if r["status"] == "unchecked"),
                "unavailable": len(unavailable),
                "undecodable": sum(1 for r in images if r.get("undecodable"))}
-    (out_dir / "_image-priority.json").write_text(json.dumps(
-        {"method": METHOD, "summary": summary, "images": images, "unavailable": unavailable},
-        ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_json(out_dir / "_image-priority.json",
+                      {"method": METHOD, "summary": summary, "images": images,
+                       "unavailable": unavailable})
 
     lines = ["# 画像転記の優先順位表", "",
              "機械的に取れる材料だけの表で、**スコアは重要さや文字の有無の判定ではない**"
@@ -452,5 +452,5 @@ def write(out_dir: Path, images, unavailable, documents: int) -> dict:
     lines += [f"- {r['document']}: {_places_text(r)}（{r['reason']}"
               + (f"。{','.join(r['parts'])}" if r.get("parts") else "") + "）"
               for r in unavailable] or ["なし"]
-    (out_dir / "_image-priority.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    atomic_write_text(out_dir / "_image-priority.md", "\n".join(lines) + "\n")
     return summary

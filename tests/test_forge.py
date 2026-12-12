@@ -579,7 +579,7 @@ def test_source_scan_skips_hidden_appledouble_files():
             sys.argv = argv
         names = sorted(p.name for p in outd.iterdir() if p.suffix == ".md")
     assert rc == 0 and [r["file"] for r in res] == [NUM_DOCX.name]
-    assert names == ["_image-priority.md", NUM_DOCX.name + ".md"]
+    assert names == ["_image-priority.md", "_index.md", NUM_DOCX.name + ".md"]
 
 
 # ---------------------------------------------------------------- 喪失レポート
@@ -1135,7 +1135,7 @@ def test_cli_case_collision_slide_stem_and_fail_fast():
             assert forge_md.main(["--src", str(src), "--out", str(out)]) == 1
             rep = json.loads((out / "_convert-report.json").read_text(encoding="utf-8"))
             assert {f["file"] for f in rep["failed"]} == {"A.docx", "a.docx"}
-            assert [q.name for q in out.glob("*.md")] == ["_image-priority.md"]   # 資料のMDは無い
+            assert sorted(q.name for q in out.glob("*.md")) == ["_image-priority.md", "_index.md"]   # 資料のMDは無い
     with tempfile.TemporaryDirectory() as d:
         src, out = Path(d) / "src", Path(d) / "out"
         src.mkdir()
@@ -2933,6 +2933,229 @@ def test_image_stage_independent_regressions_pdf_inline_form_and_pptx_scope():
         _md, st = pptx_md.convert_with_stats(src)
         oos = loss.report(src, st)["image_references_out_of_scope"]
         assert oos["count"] == 2 and len(oos["parts"]) == 2, oos
+
+
+# ---------------------------------------------------------------- 増分変換と索引
+def _convert(src, out, *extra):
+    import contextlib, io
+    import forge_md
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+        rc = forge_md.main(["--src", str(src), "--out", str(out), *extra])
+    return rc, err.getvalue()
+
+
+def _tree_bytes(out):
+    return {q.relative_to(out).as_posix(): q.read_bytes()
+            for q in sorted(out.rglob("*")) if q.is_file()}
+
+
+def test_incremental_reuse_transcript_only_and_byte_equality_with_full():
+    import json, shutil
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d); src, out, fresh = d / "src", d / "out", d / "fresh"
+        (src / "業務").mkdir(parents=True)
+        shutil.copy(SAMPLE / "requirements.docx", src / "業務" / "要件.docx")
+        shutil.copy(SAMPLE / "flow-deck.pptx", src / "フロー.pptx")
+        shutil.copy(SAMPLE / "loan-ledger.xlsx", src / "台帳.xlsx")
+        rc, _ = _convert(src, out, "--no-images"); assert rc == 0
+        before = _tree_bytes(out)
+        rc, err = _convert(src, out, "--no-images")
+        assert rc == 0 and err.count("再利用:") == 3 and "変換中:" not in err
+        assert _tree_bytes(out) == before            # 実行時刻等でファイルが揺れない
+        # 転記1件だけ足す: その資料だけ再変換し、全体レポート・索引へ反映される
+        prio = json.loads((out / "_image-priority.json").read_text(encoding="utf-8"))
+        tr_rel = next(r["transcript_path"] for r in prio["images"] if r["document"] == "フロー.pptx")
+        (out / tr_rel).write_text("視覚読み取りの転記。架空の図の文字。\n", encoding="utf-8")
+        rc, err = _convert(src, out, "--no-images")
+        assert rc == 0 and err.count("変換中:") == 1 and "変換中: フロー.pptx" in err
+        assert json.loads((out / "_image-priority.json").read_text(encoding="utf-8"))["summary"]["transcribed"] == 1
+        assert "済み1" in (out / "_index.md").read_text(encoding="utf-8")
+        # 同じ転記を置いた空の出力先への全件変換と、状態・索引・レポートまでバイト一致
+        (fresh / tr_rel).parent.mkdir(parents=True)
+        shutil.copy(out / tr_rel, fresh / tr_rel)
+        rc, _ = _convert(src, fresh, "--no-images", "--full"); assert rc == 0
+        assert _tree_bytes(out) == _tree_bytes(fresh)
+        # 出力の改変・欠けは再利用せず、その資料だけ作り直す
+        (out / "台帳.xlsx.md").write_text("手で直した\n", encoding="utf-8")
+        rc, err = _convert(src, out, "--no-images")
+        assert err.count("変換中:") == 1 and _tree_bytes(out) == _tree_bytes(fresh)
+
+
+def test_incremental_tool_change_corrupt_state_failure_retry_and_no_text_reuse():
+    import json, shutil
+    from pypdf import PdfWriter
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d); src, out = d / "src", d / "out"; src.mkdir()
+        shutil.copy(SAMPLE / "requirements.docx", src / "要件.docx")
+        (src / "壊れた.xlsx").write_bytes(b"not a zip")
+        w = PdfWriter(); w.add_blank_page(595, 842); w.write(str(src / "白紙.pdf"))
+        rc, _ = _convert(src, out); assert rc == 1
+        rc, err = _convert(src, out)
+        # 壊れた資料は毎回試し、テキスト層の無い pdf（実体つきの決定的な失敗）は再利用する
+        assert rc == 1 and "変換中: 壊れた.xlsx" in err and "再利用: 白紙.pdf" in err
+        assert "再利用: 要件.docx" in err
+        state = json.loads((out / "_convert-state.json").read_text(encoding="utf-8"))
+        state["documents"]["要件.docx"]["fingerprint"]["tool"]["code_sha256"] = "0" * 64
+        (out / "_convert-state.json").write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        rc, err = _convert(src, out)
+        assert "変換中: 要件.docx" in err           # ツール更新で無効化
+        (out / "_convert-state.json").write_text("{壊れた", encoding="utf-8")
+        rc, err = _convert(src, out)
+        assert "増分状態" in err and "再利用:" not in err and (out / "要件.docx.md").is_file()
+        shutil.copy(SAMPLE / "loan-ledger.xlsx", src / "壊れた.xlsx")   # 直せば通る
+        rc, err = _convert(src, out)
+        assert "変換中: 壊れた.xlsx" in err
+        rep = json.loads((out / "_convert-report.json").read_text(encoding="utf-8"))
+        assert [f["file"] for f in rep["failed"]] == ["白紙.pdf"]
+
+
+def test_incremental_delete_rename_guide_stale_empty_guard_and_scope():
+    import json, shutil
+    import forge_guide
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d); src, out = d / "src", d / "out"; src.mkdir()
+        shutil.copy(SAMPLE / "requirements.docx", src / "要件.docx")
+        shutil.copy(SAMPLE / "flow-deck.pptx", src / "フロー.pptx")
+        assert _convert(src, out, "--no-images")[0] == 0
+        assert forge_guide.main(["template", "--src", str(src), "--md", str(out)]) == 0
+        guide = out / "フロー.pptx.guide.md"; guide_text = guide.read_text(encoding="utf-8")
+        assert "forge-guide source-sha256:" in guide_text
+        # 資料が変わってもガイドは触らず、索引と guide verify で「古い」と言う
+        _rezip(src / "フロー.pptx", d / "new.pptx", extra={"docProps/extra.xml": "<x/>"})
+        shutil.copy(d / "new.pptx", src / "フロー.pptx")
+        rc, err = _convert(src, out, "--no-images")
+        assert rc == 0 and "変換中: フロー.pptx" in err and guide.read_text(encoding="utf-8") == guide_text
+        assert "ガイドが古い" in (out / "_index.md").read_text(encoding="utf-8")
+        assert forge_guide.main(["verify", str(guide)]) == 1
+        # 削除: 記録済みの正本だけ消え、ガイドは対応の無いものとして索引に残る
+        (src / "要件.docx").unlink(); (src / "フロー.pptx").rename(src / "改名.pptx")
+        rc, _ = _convert(src, out, "--no-images"); assert rc == 0
+        assert not (out / "要件.docx.md").exists() and not (out / "フロー.pptx.md").exists()
+        assert not (out / "media" / "フロー.pptx").exists() and (out / "改名.pptx.md").is_file()
+        assert guide.is_file() and "フロー.pptx.guide.md" in (out / "_index.md").read_text(encoding="utf-8")
+        # 単一ファイル指定（範囲が違う）では範囲外の出力・記録を消さない
+        rc, _ = _convert(src / "改名.pptx", out, "--no-images"); assert rc == 0
+        assert guide.is_file() and (out / "改名.pptx.md").is_file()
+        # 対象0件は入力の取り違えを疑って止める（--allow-empty でだけ進む）
+        empty = d / "empty"; empty.mkdir()
+        assert _convert(src, out, "--no-images")[0] == 0      # 範囲を戻す
+        (src / "改名.pptx").unlink()
+        rc, err = _convert(src, out, "--no-images")
+        assert rc == 2 and (out / "改名.pptx.md").is_file()
+        assert _convert(src, out, "--no-images", "--allow-empty")[0] == 0
+        assert not (out / "改名.pptx.md").exists() and guide.is_file()
+
+
+def test_slide_render_replaces_namespace_and_keeps_no_pdf():
+    import shutil
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d); src, out = d / "src", d / "out"; src.mkdir()
+        shutil.copy(SAMPLE / "flow-deck.pptx", src / "フロー.pptx")
+        count = [6]
+        orig = pptx_md.render_images
+        def fake(pptx, outdir):
+            outdir.mkdir(parents=True, exist_ok=True)
+            got = []
+            for i in range(1, count[0] + 1):
+                q = outdir / f"{pptx.stem}-{i}.png"; q.write_bytes(b"png%d" % i); got.append(q)
+            return got, ""
+        pptx_md.render_images = fake
+        try:
+            assert _convert(src, out)[0] == 0
+            (out / "slide-images" / "フロー.pdf").write_bytes(b"old pdf")
+            (out / "slide-images" / "フロー-99.png").write_bytes(b"old")
+            count[0] = 4
+            _rezip(src / "フロー.pptx", d / "n.pptx", extra={"docProps/extra.xml": "<x/>"})
+            shutil.copy(d / "n.pptx", src / "フロー.pptx")
+            assert _convert(src, out)[0] == 0
+        finally:
+            pptx_md.render_images = orig
+        names = sorted(q.name for q in (out / "slide-images").iterdir())
+        assert names == [f"フロー-{i}.png" for i in range(1, 5)], names   # 古いPNG・描画PDFは残らない
+        assert "対応付けていない" in (out / "フロー.pptx.md").read_text(encoding="utf-8")
+
+
+def test_index_lists_status_skipped_failed_and_is_not_canonical():
+    import json, shutil
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d); src, out = d / "src", d / "out"
+        (src / "子 フォルダ").mkdir(parents=True)
+        shutil.copy(SAMPLE / "requirements.docx", src / "子 フォルダ" / "要件 資料.docx")
+        (src / "壊れた.xlsx").write_bytes(b"not a zip")
+        (src / "旧.doc").write_bytes(b"old")
+        rc, _ = _convert(src, out); assert rc == 1
+        index = (out / "_index.md").read_text(encoding="utf-8")
+        assert "機械生成した目次であって、正本ではない" in index
+        assert "変換済み" in index and "失敗" in index and "旧.doc" in index and "未対応の形式" in index
+        assert "%20" in index                       # 空白のあるパスもリンクが切れない
+        assert "人間の判断待ち" in index and "Office ファイルとして開けません" in index
+        # --fail-fast の未処理も索引に出て、既存記録は残る
+        shutil.copy(SAMPLE / "loan-ledger.xlsx", src / "あ台帳.xlsx")
+        (src / "あ壊れた.xlsx").write_bytes(b"not a zip")
+        rc, _ = _convert(src, out, "--fail-fast"); assert rc == 1
+        rep = json.loads((out / "_convert-report.json").read_text(encoding="utf-8"))
+        assert rep["not_attempted"] and "未処理" in (out / "_index.md").read_text(encoding="utf-8")
+        state = json.loads((out / "_convert-state.json").read_text(encoding="utf-8"))
+        assert "子 フォルダ/要件 資料.docx" in state["documents"]
+
+
+def test_incremental_scope_switch_and_hand_edited_state_do_not_delete():
+    # 2026-12-12 独立検証: 再帰→直下のみを2回続けると前回範囲の書き換えで
+    # サブフォルダ出力が消え、手直し状態の ../ で出力外が消え、壊れた記録で落ちた
+    import json, os, shutil
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d); src, out = d / "src", d / "out"; (src / "子").mkdir(parents=True)
+        shutil.copy(SAMPLE / "requirements.docx", src / "a.docx")
+        shutil.copy(SAMPLE / "loan-ledger.xlsx", src / "子" / "b.xlsx")
+        assert _convert(src, out)[0] == 0
+        for _ in range(2):
+            assert _convert(src, out, "--no-recursive")[0] == 0
+            assert (out / "子" / "b.xlsx.md").is_file()
+        victim = d / "victim.txt"; victim.write_text("x", encoding="utf-8")
+        guide = out / "a.docx.guide.md"; guide.write_text("人間の仕事\n", encoding="utf-8")
+        st = json.loads((out / "_convert-state.json").read_text(encoding="utf-8"))
+        st["documents"]["消えた.docx"] = {"fingerprint": {}, "result": {},
+            "outputs": {"../victim.txt": "0" * 64, "a.docx.guide.md": "0" * 64}}
+        st["documents"]["a.docx"] = "壊れた記録"
+        (out / "_convert-state.json").write_text(json.dumps(st, ensure_ascii=False), encoding="utf-8")
+        rc, err = _convert(src, out, "--no-recursive")
+        assert rc == 0 and "無視します" in err and victim.is_file() and guide.is_file()
+        # 途中のシンボリックリンクで出力外を指す削除もしない
+        outside = d / "outside"; outside.mkdir()
+        (outside / "b.xlsx.md").write_text("victim", encoding="utf-8")
+        shutil.rmtree(out / "子"); os.symlink(outside, out / "子")
+        (src / "子" / "b.xlsx").unlink()
+        assert _convert(src, out)[0] == 0 and (outside / "b.xlsx.md").is_file()
+
+
+def test_incremental_embedded_and_standalone_transcripts_and_special_names():
+    import json, shutil
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d); src, out = d / "src", d / "out"; src.mkdir()
+        book = _synthetic_image_xlsx(d / "book.xlsx").read_bytes()
+        _rezip(SAMPLE / "flow-deck.pptx", src / "host.pptx",
+               {"ppt/embeddings/book.xlsx": book})
+        shutil.copy(SAMPLE / "requirements.docx", src / "要]件`#?.docx")
+        shutil.copy(SAMPLE / "flow.png", src / "図.png")
+        assert _convert(src, out, "--no-images")[0] == 0
+        index = (out / "_index.md").read_text(encoding="utf-8")
+        assert "%5D" in index and "%23%3F" in index and "&#96;" in index
+        prio = json.loads((out / "_image-priority.json").read_text(encoding="utf-8"))
+        tr = next(r["transcript_path"] for r in prio["images"]
+                  if "embedded-" in (r.get("transcript_path") or ""))
+        (out / tr).write_text("視覚読み取りの転記。架空。\n", encoding="utf-8")
+        rc, err = _convert(src, out, "--no-images")
+        assert rc == 0 and err.count("変換中:") == 1 and "host.pptx" in err
+        # 単独 png の転記置き場所の切り替え（資料の隣→出力→隣へ戻る）
+        (src / "図.png.transcript.md").write_text("隣の転記\n", encoding="utf-8")
+        assert _convert(src, out, "--no-images")[1].count("変換中:") == 1
+        (out / "図.png.transcript.md").write_text("出力の転記\n", encoding="utf-8")
+        assert _convert(src, out, "--no-images")[1].count("変換中:") == 1
+        assert "出力の転記" in (out / "図.png.md").read_text(encoding="utf-8")
+        (out / "図.png.transcript.md").unlink()
+        assert _convert(src, out, "--no-images")[1].count("変換中:") == 1
+        assert "隣の転記" in (out / "図.png.md").read_text(encoding="utf-8")
 
 
 if __name__ == "__main__":

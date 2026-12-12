@@ -1,4 +1,4 @@
-<!-- forge-md 1.5 | source: numbering.docx | type: docx | sha256: 92dd53a793c3f3798354766de20a801aab7e2a7e1ac8d2765aa31b38a3c57984 -->
+<!-- forge-md 1.6 | source: numbering.docx | type: docx | sha256: 92dd53a793c3f3798354766de20a801aab7e2a7e1ac8d2765aa31b38a3c57984 -->
 > 【変換器】このファイルは元資料の忠実な文字起こしである。要約・言い換え・補完はしていない。原文以外の可視文言は『> 【変換器】』行と『〔…〕』見出しだけ。出所は <!-- src: --> コメント。
 
 > 【変換器】読み順: 本文は word/document.xml の文書順（段落・表）。テキストボックスはそれを含む段落の直後、グラフ/SmartArt/OLE は参照する段落・表の直後、ヘッダ/フッタ・脚注等は末尾。浮動図形・段組みの見た目上の順序ではない。

@@ -1,4 +1,4 @@
-<!-- forge-md 1.5 | source: flow-deck.pptx | type: pptx | sha256: ff4282d60102f8c55fcaea0c78504b2356a7992dbc3803c48781e590381a3d0c -->
+<!-- forge-md 1.6 | source: flow-deck.pptx | type: pptx | sha256: ff4282d60102f8c55fcaea0c78504b2356a7992dbc3803c48781e590381a3d0c -->
 > 【変換器】このファイルは元資料の忠実な文字起こしである。要約・言い換え・補完はしていない。原文以外の可視文言は『> 【変換器】』行と『〔…〕』見出しだけ。出所は <!-- src: --> コメント。
 > 【変換器】文書プロパティ（docProps。本文ではなく、ファイルに保存されたメタデータ。本文中の版表示と食い違うことがあり、どちらが正しいかは判定しない）: description=generated using python-pptx; lastModifiedBy=Steve Canny; revision=1; created=2013-01-27T09:14:16Z; modified=2013-01-27T09:15:58Z; Application=Microsoft Macintosh PowerPoint; AppVersion=14.0000
 

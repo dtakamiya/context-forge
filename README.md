@@ -19,7 +19,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 ./context-forge <コマンド> --help
 
 # 同梱サンプル（--src/--out 省略時の既定は sample/ -> md/）
-./context-forge convert            # md/<資料名>.md と _loss.json・_convert-report.json・_image-priority.md/.json
+./context-forge convert            # md/<資料名>.md と _index.md・_loss.json・_convert-report.json・_image-priority.md/.json
 ./context-forge convert --no-images # スライド画像化をしない（既定は画像化。soffice + pdftoppm が無ければ理由つきでスキップ）
 ./context-forge verify
 .venv/bin/python tests/test_forge.py
@@ -56,8 +56,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
   0=成功 / 1=失敗・不備あり（残りは処理済み） / 2=使い方・入力の誤り。対象外だけでは失敗にしない。
 - **出力先の安全**: 入力の中に出力フォルダがある場合はそのサブツリーを除外する
   （再実行しても自分の出力を食わない）。出力=入力、入力が出力の中、はエラー（2）。
-  再変換は消えた資料の古い出力・古いスライド画像を掃除しない（ガイド・転記を消さない
-  ため。作り直しは出力先を空にする）。
+  再変換は増分が既定（下記）。
 - **単独画像の転記**: 画像ごとに、出力側の `<相対パス>.transcript.md`（無ければ
   資料の隣の `<資料名>.transcript.md`）を取り込む。無ければ未変換と明記する。
 - **既定挙動の変更と移行**: (1) 直下のみ → 再帰が既定になった（従来の範囲は
@@ -72,6 +71,28 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
   隠し/一時/リンク/空フォルダを含む合成ツリーをテストに追加し、スライド画像つきの
   実走でも同名 pptx が各フォルダに画像6枚ずつ生成され、検証は壊れた1件を報告しつつ
   他は欠落0・余分0。実物6件＋11件も再実行して全件欠落0・余分0（`--no-images`）。
+
+### 増分変換と人間向け索引（2026-12-12、変換器1.6）
+
+- **既定で増分**: 資料・転記・ツール（変換コードと依存の版）・設定・描画環境が
+  変わっていない資料は再変換せず、変わった資料だけ変換する。判定は時刻でなく
+  中身のハッシュで、記録した出力の改変・欠けも検出する。全体レポート
+  （`_convert-report.json`・`_loss.json`・`_image-priority.*`・`_index.md`）は
+  毎回組み直すので、転記1件の反映でも整合する。`--full` で全件やり直す。
+  状態は `<出力>/_convert-state.json`（機械用。壊れていれば警告して全件変換）。
+- **所有の線引き**: 正本・抽出画像・スライド画像はツール所有（資料が消えれば
+  記録分だけ消す）。ガイド・転記・メモは触らない。改名は削除＋追加で、残った
+  ガイド・転記は索引に出る。対象0件で既存記録があるときは入力の取り違えを
+  疑って止める（`--allow-empty`）。失敗した資料は毎回試す（テキスト層の無い
+  pdf は再利用）。出力先は資料フォルダと1対1にすること。
+- **ガイドの版**: 雛形は資料の sha256 を持ち、資料が変われば索引で「古い」と
+  出て `guide verify` も不合格になる（消しはしない。更新は人間とエージェントの判断）。
+- **描画PDFは残さない**: スライド画像化の中間物で再生成でき、生成時刻等で
+  バイト列が変わるため。PDFが要るときは soffice のある環境で描き直す。
+- **`_index.md`**: 機械生成の目次（正本ではない）。資料ごとの状態・正本・
+  ガイド・画像と転記・喪失の要点・人間の判断待ち・対象外をリンクつきで出す。
+  検証結果は入れていない（`verify` の `_fidelity.json` を読む）。
+  設計と非決定部分の一覧は DESIGN.md、限界は docs/limitations.md。
 
 ### Claude Code スキル
 

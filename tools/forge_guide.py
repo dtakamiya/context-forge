@@ -71,7 +71,7 @@ def main(argv=None, prog=None) -> int:
             return 2
     res = pptx_guide.verify(a.guide.read_text(encoding="utf-8"), can.read_text(encoding="utf-8"))
     print(json.dumps(res, ensure_ascii=False, indent=2))
-    print("引用の実在・引用漏れ・別スライドの引用・エージェント欄のHTMLコメントだけを見ている。"
+    print("資料の版（source_version）・引用の実在・引用漏れ・別スライドの引用・エージェント欄のHTMLコメントだけを見ている。"
           "解釈の正しさは測れていない。")
     return 0 if res["ok"] else 1
 

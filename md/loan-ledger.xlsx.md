@@ -1,4 +1,4 @@
-<!-- forge-md 1.5 | source: loan-ledger.xlsx | type: xlsx | sha256: 753a7522863f4b4369da3a834b07bf18af78fb0f1934c60c8620cad61206ff39 -->
+<!-- forge-md 1.6 | source: loan-ledger.xlsx | type: xlsx | sha256: 753a7522863f4b4369da3a834b07bf18af78fb0f1934c60c8620cad61206ff39 -->
 > 【変換器】このファイルは元資料の忠実な文字起こしである。要約・言い換え・補完はしていない。原文以外の可視文言は『> 【変換器】』行と『〔…〕』見出しだけ。出所は <!-- src: --> コメント。
 > 【変換器】文書プロパティ（docProps。本文ではなく、ファイルに保存されたメタデータ。本文中の版表示と食い違うことがあり、どちらが正しいかは判定しない）: creator=openpyxl; created=2026-12-11T14:43:05+00:00Z; modified=2026-12-11T14:43:05+00:00Z; Application=Microsoft Excel; AppVersion=3.1
 
