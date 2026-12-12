@@ -56,7 +56,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import docx_revisions  # noqa: E402
 import forge_tree  # noqa: E402
-from forge import convert_index, docx_md, image_priority, incremental, loss, pdf_md, pptx_md, xlsx_md  # noqa: E402
+from forge import convert_index, docx_md, image_priority, incremental, index_clues, loss, pdf_md, pptx_md, xlsx_md  # noqa: E402
 from forge.markup import front_matter, note, src  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -79,12 +79,12 @@ def convert_image(path: Path, transcript: Path = None, rel: str = None) -> str:
 
 
 def _result(failed=None, loss_items=None, images=(), unavailable=(), document=False,
-            warnings=(), slide_images=(), reusable=True) -> dict:
+            warnings=(), slide_images=(), reusable=True, clues=()) -> dict:
     """資料1件分の結果。全体レポートは毎回これの集まりから組み直す（増分でも整合する）。"""
     return {"failed": failed, "loss": loss_items, "priority_images": list(images),
             "priority_unavailable": list(unavailable), "priority_document": bool(document),
             "warnings": list(warnings), "slide_images": list(slide_images),
-            "reusable": bool(reusable)}
+            "reusable": bool(reusable), "index_clues": list(clues)}
 
 
 def main(argv=None, prog=None) -> int:
@@ -277,7 +277,9 @@ def main(argv=None, prog=None) -> int:
                                + images_note + "が本文の文字起こしではありません。"
                                "画像転記か OCR 済みの写しが要ります（白紙なら写すものが無いだけです）。"}
             return _result(failed, items, got, un, True, doc_warnings, slide_rels, reusable)
-        return _result(None, items, got, un, True, doc_warnings, slide_rels, reusable)
+        # 索引の手がかりは正本から機械的に抜く（失敗した資料からは抜かない）
+        return _result(None, items, got, un, True, doc_warnings, slide_rels, reusable,
+                       index_clues.extract(e.path, e.ext, text))
 
     warnings = []
     by_hash = {}

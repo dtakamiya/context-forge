@@ -3523,6 +3523,73 @@ def test_guide_heading_crlf_and_docx_unchecked_comments():
         r = _check_md(d / "c.docx", docx_md.convert(d / "c.docx"), d)
         assert r["container_unchecked"] == 1 and r["missing"] == 1, r   # 黙って合格側に混ぜない
 
+def test_index_clues_states_caps_and_sources():
+    from forge import index_clues
+    n = "> 【変換器】"
+    docx = "\n".join(
+        ["<!-- src: a.docx | 段落1 -->", n + "隠し文字: 次の段落中の「旧題名」は隠し文字", "旧題名",
+         "<!-- src: a.docx | 段落2 -->", "生きている冒頭" + "長" * 200,
+         "<!-- src: a.docx | 段落3 -->", n + "白文字: 次の段落中の「白い見出し」は白文字", "# 白い見出し"]
+        + [x for i in range(12) for x in (f"<!-- src: a.docx | 段落{10 + i} -->", f"# 章{i}")]
+        + ["## 〔付随パーツ: word/header1.xml〕", "<!-- src: a.docx | ヘッダ -->", "# ヘッダの見出し"])
+    got = index_clues.extract(Path("a.docx"), ".docx", docx)
+    flat = [t for c in got for t in c["items"]]
+    assert not any("旧題名" in t or "白い見出し" in t or "ヘッダ" in t for t in flat)
+    assert got[0]["items"][0].endswith("…（切り詰め）") and len(got[0]["items"][0]) <= 130
+    assert got[1]["label"] == "最上位見出し" and len(got[1]["items"]) == 8
+    pptx = "\n".join([
+        "## 〔スライド 1〕", n + "このスライドは非表示スライド(show=0)",
+        n + "id=2: プレースホルダ; プレースホルダ=title:0", "非表示の題名", "",
+        "## 〔スライド 2〕",
+        n + "id=2: プレースホルダ; 文字色=FFFFFF; プレースホルダ=ctrTitle:0", "色地の題名", "",
+        n + "id=3: プレースホルダ; スライド領域の外に完全にはみ出している; プレースホルダ=title:0",
+        "画面外の題名", "",
+        "## 〔スライドマスタ・レイアウトの文字〕",
+        n + "id=2: プレースホルダ; プレースホルダ=title:0", "マスタの題名"])
+    got = index_clues.extract(Path("a.pptx"), ".pptx", pptx)
+    assert got == [{"label": "スライド題名（タイトル枠）",
+                    "items": ["スライド2: 色地の題名（文字色FFFFFF）"]}]
+    xlsx = "\n".join([
+        "## 〔シート: 隠し〕", n + "状態=hidden; 使用範囲=A1", "- 行1: A1=隠しシートの値",
+        "## 〔シート: 表紙〕", n + "状態=visible; 使用範囲=A1:A3",
+        "- 行1 [非表示行]: A1=非表示行の値", "- 行2: A2=生きている表題",
+        "<!-- embedded-xlsx part=x depth=1 -->", "## 〔シート: 埋め込み〕",
+        "<!-- /embedded-xlsx -->"])
+    got = index_clues.extract(Path("a.xlsx"), ".xlsx", xlsx)
+    assert got[0]["items"] == ["隠し（状態=hidden）", "表紙"]
+    assert "生きている表題" in got[1]["items"][0]
+    assert not any("非表示行の値" in t or "隠しシートの値" in t
+                   for c in got for t in c["items"])
+    pdf = "\n".join([
+        n + "文書情報 Title（次行に原文）", "> 架空の題名",
+        n + "しおり 深さ1 行き先=ページ3（次行に原文）", "> 第1章",
+        "## 〔ページ 1〕", "- y=1-2: [x=1-2 9pt 白文字] 白い冒頭",
+        "- y=3-4: [x=1-2 12pt] 生きている冒頭 | [x=3-4 9pt] 第1版"])
+    got = index_clues.extract(Path("a.pdf"), ".pdf", pdf)
+    assert [c["items"] for c in got] == [["架空の題名"], ["第1章（ページ3）"],
+                                         ["生きている冒頭 | 第1版"]]
+    assert index_clues.extract(Path("a.png"), ".png", "転記") == []
+
+
+def test_index_clues_in_index_and_incremental_reuse():
+    import shutil
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d); src, out = d / "src", d / "out"; src.mkdir()
+        shutil.copy(SAMPLE / "requirements.docx", src / "名前が違う資料.docx")
+        shutil.copy(SAMPLE / "loan-ledger.xlsx", src / "台帳.xlsx")
+        (src / "壊れた.pdf").write_bytes(b"not a pdf")
+        rc, _ = _convert(src, out); assert rc == 1
+        index = (out / "_index.md").read_text(encoding="utf-8")
+        assert "資料の手がかり（機械抽出。正本ではない）" in index
+        assert "「社内備品貸出管理システム」" in index and "最上位見出し" in index
+        assert "メモ（状態=hidden）" in index
+        clues = index.split("資料の手がかり")[1].split("## 人間の判断待ち")[0]
+        assert "壊れた.pdf" not in clues          # 失敗した資料からは抜かない
+        rc, err = _convert(src, out)              # 増分再利用でも索引は組み直る
+        assert rc == 1 and "再利用" in err
+        assert (out / "_index.md").read_text(encoding="utf-8") == index
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:

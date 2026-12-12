@@ -17,7 +17,7 @@ LibreOffice（`soffice`）と poppler（`pdftoppm` / `pdftotext`）も要るが�
 git clone https://github.com/dtakamiya/context-forge.git
 cd context-forge
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-.venv/bin/python tests/test_forge.py   # 123 passed が出れば導入できている
+.venv/bin/python tests/test_forge.py   # 125 passed が出れば導入できている
 ```
 
 ## 基本の使い方
@@ -44,7 +44,9 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 ## 出力の見方
 
 まず `<出力>/_index.md`（機械生成の目次）を見る。資料ごとの状態、正本・ガイド・
-画像へのリンク、転記状況、喪失の要点、人間の判断待ちがまとまっている。
+画像へのリンク、転記状況、喪失の要点、人間の判断待ちと、正本から機械的に抜いた
+手がかり（冒頭・見出し・シート名・スライド題名・しおり等。切り詰めありで、
+要約でも題名の判定でもない）がまとまっている。
 
 | 出力 | 内容 |
 |---|---|

@@ -2,7 +2,8 @@
 
 出力が数百ファイルになっても、資料ごとの状態・正本・ガイド・画像と転記・
 喪失の要点・人間の判断待ちを1枚から辿れるようにする。これは目次であって
-正本ではない（資料の内容は1文字も写さず、状態とリンクだけを出す）。
+正本ではない。資料の内容は、探索用の機械的な手がかり（正本にある文字列を
+出所ラベルつきで抜いた切り詰めありの抜粋。forge/index_clues.py）以外は写さない。
 実行時刻や再利用の有無は書かない（同じ入力では増分でも全件でも同じ索引）。
 検証（verify）の結果も入れない: 変換後に古くなりうるものを索引が
 現在の事実のように見せないため（検証は _fidelity.json を直接読む）。
@@ -75,7 +76,7 @@ def build(out: Path, entries, results: dict, not_attempted, warnings,
     for w in warnings:
         for rel in w.get("duplicates", []):
             duplicates[rel] = w["duplicates"]
-    rows, todos = [], []
+    rows, todos, clue_rows = [], [], []
     expected_transcripts, protected_dirs = set(), []
     n_ok = n_failed = 0
     for e in targets:
@@ -129,12 +130,14 @@ def build(out: Path, entries, results: dict, not_attempted, warnings,
                     todo.append("ガイドがどの版の資料向けか分からない（旧雛形等）。正本と突き合わせる")
         rows.append([_code(rel), status, canonical, guide_text, images, loss_text,
                      "／".join(todo) if todo else "-"])
+        if res is not None and not res.get("failed") and res.get("index_clues"):
+            clue_rows.append((rel, res["index_clues"]))
         todos += [(rel, t) for t in todo]
     orphans = _orphans(out, targets, expected_transcripts, protected_dirs)
 
     lines = ["# 索引（機械生成）", "",
-             "**これは変換器が機械生成した目次であって、正本ではない。** 資料の内容は"
-             "写しておらず、状態とリンクだけを示す。正本は資料ごとの忠実MDで、"
+             "**これは変換器が機械生成した目次であって、正本ではない。** 状態とリンクと、"
+             "正本から機械的に抜いた手がかり（切り詰めあり）だけを示す。正本は資料ごとの忠実MDで、"
              "解釈はガイド（`*.guide.md`）と転記（`*.transcript.md`）に分かれている。"
              "手で直しても次の変換で上書きされる。検証（欠落・余分）の結果はここに"
              "入れていない（変換後に古くなりうるため。`verify` を回して `_fidelity.json` を読む）。", "",
@@ -153,8 +156,20 @@ def build(out: Path, entries, results: dict, not_attempted, warnings,
     lines += ["", "喪失は「数えた範囲」で、非0が無いことは何も失っていない意味ではない"
               "（数え方と分母は `_loss.json`、限界の正本は docs/limitations.md）。"
               "画像の件数は一意バイト列で、転記の順序の材料は `_image-priority.md`"
-              "（スコアは重要さの判定ではない）。", "",
-              "## 人間の判断待ち（まとめ）", ""]
+              "（スコアは重要さの判定ではない）。", ""]
+    if clue_rows:
+        lines += ["## 資料の手がかり（機械抽出。正本ではない）", "",
+                  "正本MDにある文字列を出所ラベルつきで抜いたもので、要約でも題名の判定でも"
+                  "ない（「冒頭」は本文の最初の行）。切り詰めがあり、ファイル名と食い違う"
+                  "ことがある（名前と中身が違う資料ではこちらが中身側）。隠し文字・非表示"
+                  "スライド等は使っておらず、失敗した資料と単独PNGには無い。判断は正本でする。", ""]
+        for rel, clues in clue_rows:
+            lines.append(f"- {_code(rel)}")
+            for c in clues:
+                lines.append(f"  - {c['label']}: "
+                             + "／".join(f"「{t}」" for t in c["items"]))
+        lines.append("")
+    lines += ["## 人間の判断待ち（まとめ）", ""]
     lines += [f"- {_code(rel)}: {t}" for rel, t in todos] or ["なし（機械的に分かる範囲では）。"]
     if orphans:
         lines += ["", "### 対応する資料・画像が今の変換に無いガイド・転記（消していない）", "",
