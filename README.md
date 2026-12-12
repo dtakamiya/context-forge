@@ -66,7 +66,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 ## Claude Code スキル
 
 `skills/context-forge/` に、資料フォルダを渡されたエージェントが変換 → 検証 →
-喪失確認 → 読みガイド・転記の判断 → 報告まで進める手順がある。
+喪失確認 → 読みガイド・転記の判断 → 報告まで進める手順と、変換済みMDから
+ID・項目等を全部列挙する網羅抽出の手順がある。
 
 ```bash
 # プロジェクトだけに置く場合（推奨）
