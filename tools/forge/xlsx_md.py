@@ -61,7 +61,7 @@ def _hidden_cols(ws) -> set[int]:
     return out
 
 
-def _cell_repr(c, merge_of: dict, hidden_cols: set, formula, fill: str, raw: str = None) -> str:
+def _cell_repr(c, merge_of: dict, hidden_cols: set, formula, fill: str, raw: str = None, font: str = None) -> str:
     tags = []
     v = c.value
     text = "" if v is None else _fmt(v)
@@ -72,11 +72,14 @@ def _cell_repr(c, merge_of: dict, hidden_cols: set, formula, fill: str, raw: str
     elif isinstance(v, (int, float)) and not isinstance(v, bool) and c.number_format != "General":
         tags.append(f"書式={c.number_format}（表示は書式適用後の値になる場合がある。上は保存値）")
     if formula:
-        tags.append(f"数式 {formula}" + ("" if v not in (None, "") else "; 計算結果の保存なし"))
+        tags.append(f"数式 {formula}" + ("; 上の値は保存された計算結果のキャッシュ（再計算していない）"
+                                        if v not in (None, "") else "; 計算結果の保存なし"))
     if c.column in hidden_cols:
         tags.append("非表示列")
     if fill:
         tags.append(f"背景{fill}")
+    if font:
+        tags.append(f"文字色{font}" + ("（白文字。背景が白なら見えない）" if font.startswith("FFFFFF") else ""))
     if c.comment:
         tags.append("コメントあり（行の直後）")
     rng = merge_of.get(c.coordinate)
@@ -334,6 +337,8 @@ def _sheet(ws, wsf, fname: str, book, display: dict, done: set = None) -> list[s
              if (t := book.solid_fill_token(el))} if root is not None else {}
     raws = {c: el.find(q("v")).text for c, el in book.cells(root).items()
             if el.find(q("v")) is not None} if root is not None else {}
+    cell_els = book.cells(root) if root is not None else {}
+    fonts = {c: t for c, el in cell_els.items() if (t := book.font_color_token(el))}
     out = [struct_heading(f"シート: {ws.title}"), src(fname, f"シート「{ws.title}」")]
     meta = [f"状態={ws.sheet_state}", f"使用範囲={ws.dimensions}"]
     merged = sorted(str(r) for r in ws.merged_cells.ranges)
@@ -368,9 +373,15 @@ def _sheet(ws, wsf, fname: str, book, display: dict, done: set = None) -> list[s
         mark = " [非表示行]" if r in hrows else ""
         out.append(src(fname, f"シート「{ws.title}」行{r}"))
         out.append(f"- 行{r}{mark}: " + " | ".join(
-            _cell_repr(c, merge_of, hcols, _formula(wsf[c.coordinate]), fills.get(c.coordinate, ""), raws.get(c.coordinate))
+            _cell_repr(c, merge_of, hcols, _formula(wsf[c.coordinate]), fills.get(c.coordinate, ""),
+                       raws.get(c.coordinate), fonts.get(c.coordinate))
             for c in cells))
         for c in cells:
+            runs = book.rich_color_runs(cell_els[c.coordinate]) if c.coordinate in cell_els else []
+            if runs:
+                out.append(note(f"部分文字色 {c.coordinate}: "
+                                + "; ".join(f"「{t}」=文字色{col}" for t, col in runs)
+                                + "（セル内の一部だけの文字色。色の意味は解釈しない）"))
             if c.comment:
                 commented.add(c.coordinate)
                 out.append(note(f"セルコメント {c.coordinate} 作者={c.comment.author or '作者不明'}"
@@ -393,16 +404,22 @@ def _sheet(ws, wsf, fname: str, book, display: dict, done: set = None) -> list[s
     return out
 
 
-def convert(path: Path) -> str:
+def convert(path: Path, rel: str = None) -> str:
+    embedded.begin_top()
     wb = load_workbook(path, data_only=True)
     wbf = load_workbook(path, data_only=False)
     book = xlsx_xml.BookXml(path)
-    out = front_matter(path, "xlsx")
+    out = front_matter(path, "xlsx", rel)
     out.append(note("セル色は solid 塗りのみ『背景RRGGBB』で付記。色の意味づけ（例: 黄色=確認中）は"
                     "原文の注記に従い、変換器は解釈しない。テーマ色は theme XML の基準色＋HLS輝度の"
                     "tint/shade 計算による近似で、Excel の丸めと各チャネル1程度ずれうるため、"
                     "元値（theme番号・tint等）は直後の『色の元値』に1回だけ置く"
                     "（同じRRGGBBに元値が重なる場合だけセル側にも併記）。"))
+    out.append(note("読み順: シートはブックのシート順、行は行番号順、行内は列順。"
+                    "印刷範囲・表示上の並び替え・フィルタの見た目ではない。"
+                    f"文字色は既定書式（cellXfs[0]）の文字色={book.default_font_color() or '指定なし'}"
+                    "と違うセルだけ『文字色RRGGBB』で付記し、セル内の一部の文字色は行の直後に"
+                    "『部分文字色』で出す。赤字等の意味づけは原文の凡例に従い、変換器は解釈しない。"))
     display, legend = _color_display(book)
     out += legend
     others = [d for d in book.defined_names

@@ -47,9 +47,9 @@ from forge.markup import front_matter, note, src  # noqa: E402
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def convert_image(path: Path, transcript: Path = None) -> str:
+def convert_image(path: Path, transcript: Path = None, rel: str = None) -> str:
     """画像はエージェント視覚読み取りの転記を入力に受ける。転記は解釈を含みうる。"""
-    out = front_matter(path, "image")
+    out = front_matter(path, "image", rel)
     if transcript is not None and transcript.exists():
         out.append(note("以下はエージェントによる視覚読み取りの転記であり、機械抽出ではない。"
                         "忠実度の機械検証の対象外（独立した抽出経路が無い）。"))
@@ -114,17 +114,17 @@ def main(argv=None, prog=None) -> int:
         try:
             stats = None
             if e.ext == ".docx":
-                text, stats = docx_md.convert_with_stats(e.path)
+                text, stats = docx_md.convert_with_stats(e.path, e.rel)
             elif e.ext == ".xlsx":
-                text = xlsx_md.convert(e.path)
+                text = xlsx_md.convert(e.path, e.rel)
             elif e.ext == ".pptx":
                 text, stats = pptx_md.convert_with_stats(
                     e.path, None if args.no_images else dest.parent / pptx_md.IMG_REL_DIR,
-                    dest.parent / "media" / e.path.name)
+                    dest.parent / "media" / e.path.name, e.rel)
             elif e.ext == ".pdf":
-                text, stats = pdf_md.convert_with_stats(e.path, dest.parent / "media" / e.path.name)
+                text, stats = pdf_md.convert_with_stats(e.path, dest.parent / "media" / e.path.name, e.rel)
             else:   # .png
-                text = convert_image(e.path, transcript_for(e) or args.transcript)
+                text = convert_image(e.path, transcript_for(e) or args.transcript, e.rel)
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(text, encoding="utf-8")
             items = loss.report(e.path, stats)

@@ -599,7 +599,7 @@ def _structure(reader, stats: PdfStats):
 
 
 # ------------------------------------------------------------------ 本体
-def convert_with_stats(path: Path, media_dir: Path = None):
+def convert_with_stats(path: Path, media_dir: Path = None, rel: str = None):
     stats = PdfStats()
     size = path.stat().st_size
     if size > MAX_BYTES:
@@ -610,14 +610,14 @@ def convert_with_stats(path: Path, media_dir: Path = None):
         lg.addHandler(handler)
         lg.propagate = False
     try:
-        return _convert(path, media_dir, stats)
+        return _convert(path, media_dir, stats, rel)
     finally:
         for lg in loggers:
             lg.removeHandler(handler)
             lg.propagate = True
 
 
-def _convert(path: Path, media_dir, stats: PdfStats):
+def _convert(path: Path, media_dir, stats: PdfStats, rel: str = None):
     reader = PdfReader(str(path))
     if reader.is_encrypted:
         if reader.decrypt("") == 0:
@@ -650,7 +650,7 @@ def _convert(path: Path, media_dir, stats: PdfStats):
     if len(layouts) != stats.pages:
         raise ValueError(f"ページ数が抽出器で食い違います（pypdf {stats.pages} / pdfminer {len(layouts)}）")
 
-    out = front_matter(path, "pdf")
+    out = front_matter(path, "pdf", rel)
     out.append(note("PDF は描画結果で、段落・表・読み順の正本はファイル内に無い。以下はページごとに、"
                     "テキスト層の文字を幾何で束ねた座標つき描画行（上から下、行内は左から右。"
                     "座標は pt、左上原点）。表のセル・見出し・ヘッダー/フッターの区別はしていない。"

@@ -20,8 +20,7 @@ pdf は pypdf で抽出する（変換器の文字は pdfminer.six。主指標�
   原文にもMD構文にも由来しない残余文字数（= 無印の余分な追加の疑い）
 xlsx はセル値・コメント・数式に加え、データ検証（x14拡張含む）の式/入力・エラーメッセージと条件付き書式の
 式/対象文字列、描画図形の文字も断片にする。Office 3形式ともグラフ（c:/cx: の段落・参照式・キャッシュ値）と
-SmartArt データの文字を断片にする（OLE・埋め込みブック・軸目盛り等の描画文字列は対象外）（変換器はこれらを変換器行の外に原文引用する規約なので、可視本文で
-そのまま照合できる。塗り・印刷タイトル等の書式の事実はテキスト断片ではないため見ていない）。
+SmartArt データの文字を断片にする。埋め込み xlsx（OLE・グラフのブック）は展開ブロックを再帰的に xlsx として照合し、こちらが読めるブックのブロックの欠けも欠落に数える（読めない壊れたブックは理由つき未展開注記の有無だけ。参照回数は見ない。任意 OLE・軸目盛り等の描画文字列は対象外）。隠し/白文字・フィールド・入れ子表・xlsx 文字色（セル全体と部分 run）・a:fld の状態注記と、冒頭 sha256（全長）の元ファイルとの一致も見る（状態注記の厳密な置き場所や、塗り・印刷タイトル等の書式の事実は見ていない。docs/limitations.md）。
 docx の自動採番ラベルは XML に無い文字のため、出所コメントの申告（num="…" @L…）どおりの位置にあるものだけ
 残余から除く（採番の正しさは保証しない）。--pdf で LibreOffice の描画文字と照合する（無ければ理由つきでスキップ）。
 検証できないこと:
@@ -88,7 +87,8 @@ def _embedded_frags(z, prefix):
 
     グラフ: リッチテキスト段落 a:p、参照式 f、キャッシュ/リテラル値 v、ChartEx の pt。
     SmartArt: データパーツの a:p（描画パーツは同じ文字のコピーなので数えない）。
-    軸目盛り等の描画文字列と OLE/埋め込みブックの中身は断片にしない（喪失レポート側）。
+    軸目盛り等の描画文字列は断片にしない。埋め込みブックはここでは数えず、
+    展開ブロックの再帰照合（_check_embedded）で見る。
     """
     out = []
     for n in sorted(z.namelist()):
@@ -226,6 +226,23 @@ def extract_pptx(path):
         frags += _a_paras(ET.fromstring(z.read(n)))
     for n in sorted((n for n in names if re.match(r"ppt/notesSlides/notesSlide\d+\.xml$", n)), key=num):
         frags += _a_paras(ET.fromstring(z.read(n)), skip_ph=("sldImg", "sldNum", "hdr", "dt", "ftr"))
+    for n in sorted(n for n in names
+                    if re.match(r"ppt/(slideMasters/slideMaster|slideLayouts/slideLayout)\d+\.xml$", n)):
+        # マスタ/レイアウトの非プレースホルダ文字: 図形・コネクタの txBody と表。
+        # グラフ/SmartArt のフレームは _embedded_frags がパーツ単位で数える（二重にしない）
+        def visit(el):
+            if el.tag == MC + "Fallback":
+                return
+            if el.tag in (P + "sp", P + "cxnSp", P + "graphicFrame"):
+                if el.find(f".//{P}ph") is None:
+                    target = el.find(f".//{A}tbl") if el.tag == P + "graphicFrame" \
+                        else el.find(P + "txBody")
+                    if target is not None:
+                        frags.extend(_a_paras(target))
+                return
+            for ch in el:
+                visit(ch)
+        visit(ET.fromstring(z.read(n)))
     return frags + _embedded_frags(z, "ppt/")
 
 
@@ -247,7 +264,7 @@ SYNTAX_CHARS = set("|-#>*:=,()[]{}\\ ")
 # 位置に無い申告は label_misplaced として数え、文字はそのまま残余に残る。
 # これは「XMLに無い文字を変換器が申告つきで足した」ことの確認であり、採番の正しさの証明ではない。
 DECL_RE = re.compile(r'num=("(?:[^"\\]|\\.)*") numId=\S+ ilvl=\d+ @L(\d+)(?:C(\d+)P(\d+))?')
-LINE_PREFIX = re.compile(r"^(?:#{1,6} |> )?(?:- )?")
+LINE_PREFIX = re.compile(r"^(?:#{1,6} |> )? *(?:- )?")   # ilvl の字下げを含む
 CELL_SPLIT = re.compile(r"(?<!\\)\|")
 
 
@@ -613,6 +630,307 @@ def check_pdf(src, text, reader=None):
 
 
 
+# ------------------------------------------------------------ 状態の検査（最小限）と埋め込み
+# 断片の有無だけでは、隠し文字が無印で本文化しても、赤字が消えても欠落0になる
+# （2026-12-12 ブラインド検証）。容器単位の全面検査は次段だが、B で足した状態だけは
+# ここで独立に数えて変換器行・タグと突き合わせる。置き場所の厳密な対応（その段落の
+# 直前か等）までは見ていない。
+MAX_EMBED_DEPTH = 3
+MAX_EMBED_PART_BYTES = 32 * 1024 * 1024
+MAX_EMBED_UNCOMPRESSED = 256 * 1024 * 1024
+MAX_EMBED_ENTRIES = 10000
+_EMBED_START = re.compile(r'^<!-- embedded-xlsx part=("(?:[^"\\]|\\.)*") depth=(\d+) -->$')
+
+
+def _walk_no_fb(el):
+    if el.tag == MC + "Fallback":
+        return
+    yield el
+    for ch in el:
+        yield from _walk_no_fb(ch)
+
+
+def _notes(text, label):
+    return [l for l in text.split("\n") if l.startswith(f"> 【変換器】{label}")]
+
+
+def _docx_state(src, text):
+    z = zipfile.ZipFile(src)
+    hidden, white, instrs, nested = [], [], [], 0
+    for n in sorted(z.namelist()):
+        if not re.match(r"word/(document|header\d*|footer\d*|footnotes|endnotes|comments)\.xml$", n):
+            continue
+        root = ET.fromstring(z.read(n))
+        def count_nested(el, in_tc=False):
+            n = 1 if el.tag == W + "tbl" and in_tc else 0
+            return n + sum(count_nested(c, in_tc or el.tag == W + "tc") for c in el
+                           if c.tag != MC + "Fallback")
+        nested += count_nested(root)
+        for el in _walk_no_fb(root):
+            if el.tag == W + "fldSimple" and (el.get(W + "instr") or "").strip():
+                instrs.append(el.get(W + "instr").strip())
+            if el.tag != W + "r":
+                continue
+            t = "".join((e.text or "") if e.tag == W + "t" else ("\t" if e.tag == W + "tab" else "\n")
+                        for e in el.iter() if e.tag in (W + "t", W + "tab", W + "br"))
+            rpr = el.find(W + "rPr")
+            if not t.strip() or rpr is None:
+                continue
+            def on(tag):
+                e = rpr.find(W + tag)
+                return e is not None and e.get(W + "val") not in ("0", "false", "off")
+            if on("vanish") or on("webHidden"):
+                hidden.append(t)
+            c = rpr.find(W + "color")
+            if c is not None and (c.get(W + "val") or "").upper() == "FFFFFF":
+                white.append(t)
+        # fldChar の命令（instrText を段落ごとに束ねる。変換器の注記も段落単位）
+        for p in root.iter(W + "p"):
+            cur = ""
+            for e in p.iter():
+                if e.tag == W + "instrText":
+                    cur += e.text or ""
+                elif e.tag == W + "fldChar" and e.get(W + "fldCharType") in ("separate", "end") and cur.strip():
+                    instrs.append(cur.strip()); cur = ""
+            if cur.strip():
+                instrs.append(cur.strip())
+    missing, total = [], len(hidden) + len(white) + len(instrs) + (1 if nested else 0)
+    for label, texts in (("隠し文字:", hidden), ("白文字:", white)):
+        notes = _notes(text, label)
+        if len(notes) != len(texts):
+            missing.append(f"{label} 注記{len(notes)}件/元{len(texts)}件")
+        for t in texts:
+            if not any(f"「{t.replace(chr(10), '<br>')}」" in x for x in notes):
+                missing.append(f"{label} {t[:40]}")
+    fnotes = _notes(text, "フィールド:")
+    for i in instrs:
+        if not any(f"命令=「{i}」" in x for x in fnotes):
+            missing.append(f"フィールド命令 {i[:40]}")
+    if nested and len(_notes(text, "入れ子表:")) != nested:
+        missing.append(f"入れ子表 注記{len(_notes(text, '入れ子表:'))}件/元{nested}件")
+    return total, missing
+
+
+def _xlsx_state(z, text):
+    """文字色の状態注記。セル全体（既定と違う値ありセル）と部分文字色の run。
+
+    rgb は色まで、theme/indexed/auto 等はタグ・注記の有無まで（RRGGBB への解決は
+    変換器の近似で、ここで同じ計算を複製しても独立した確認にならないため）。
+    セル区間は行末まで見る（先頭600字で切ると長い赤字セルのタグが区間外になり、
+    変換直後でも欠けに数えた。2026-12-12 独立検証）。値の ``|`` は変換器が
+    エスケープして逃がすので、次セルの `` | 座標=`` とは衝突しない。
+    """
+    st = ET.fromstring(z.read("xl/styles.xml")) if "xl/styles.xml" in z.namelist() else None
+    fonts = list(st.find(S + "fonts")) if st is not None and st.find(S + "fonts") is not None else []
+    xfs = list(st.find(S + "cellXfs")) if st is not None and st.find(S + "cellXfs") is not None else []
+    def color_of(xf):
+        if xf is None or not fonts:
+            return None
+        fid = xf.get("fontId", "0")
+        c = fonts[int(fid)].find(S + "color") if fid.isdigit() and int(fid) < len(fonts) else None
+        return tuple(sorted(c.attrib.items())) if c is not None else None
+    def want_of(attrs):
+        rgb = dict(attrs).get("rgb", "")
+        return "文字色" + (rgb[2:].upper() if len(rgb) == 8 else rgb.upper())
+    def rich_runs(runs):
+        out = []
+        for r in runs:
+            c = r.find(f"{S}rPr/{S}color")
+            t = "".join(x.text or "" for x in r.findall(S + "t"))
+            if c is not None and t:
+                out.append((t, tuple(sorted(c.attrib.items()))))
+        return out
+    base = color_of(xfs[0]) if xfs else None
+    sst, total, missing = _shared(z), 0, []
+    sst_runs = [rich_runs(si.findall(S + "r"))
+                for si in ET.fromstring(z.read("xl/sharedStrings.xml")).iter(S + "si")] \
+        if "xl/sharedStrings.xml" in z.namelist() else []
+    raw = COMMENT_RE.sub("", text)
+    for name, sp in _sheet_paths(z):
+        section = _sheet_section(raw, name)
+        for c in ET.fromstring(z.read(sp)).iter(S + "c"):
+            v, t, coord = c.find(S + "v"), c.get("t"), c.get("r")
+            has = c.find(S + "f") is not None or (v is not None and (v.text or "") != "") \
+                or (t == "inlineStr" and "".join(x.text or "" for x in c.iter(S + "t")))
+            if t == "s" and v is not None and (v.text or "").isdigit() and not sst[int(v.text)]:
+                has = c.find(S + "f") is not None
+            if not has:
+                continue
+            s = c.get("s")
+            col = color_of(xfs[int(s)]) if s is not None and s.isdigit() and int(s) < len(xfs) else None
+            if col and col != base:
+                total += 1
+                m = re.search(rf"(?:^|: | \| ){coord}(?:\([A-Z0-9:]+結合\))?=", section, re.M)
+                seg = section[section.find(coord, m.start()):].split("\n")[0] if m else ""
+                seg = re.split(r" \| [A-Z]{1,3}\d+(?:\([A-Z0-9:]+結合\))?=", seg)[0]
+                if want_of(col) not in seg:
+                    missing.append(f"{name}!{coord} {want_of(col)}")
+            runs = []
+            if t == "s" and v is not None and (v.text or "").isdigit() and int(v.text) < len(sst_runs):
+                runs = sst_runs[int(v.text)]
+            elif t == "inlineStr" and c.find(S + "is") is not None:
+                runs = rich_runs(c.find(S + "is").findall(S + "r"))
+            if runs:
+                notes = [l for l in section.split("\n")
+                         if l.startswith(f"> 【変換器】部分文字色 {coord}: ")]
+                line = notes[0] if notes else ""
+                for run_text, attrs in runs:
+                    total += 1
+                    shown = re.sub(r"\r\n|[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]", "<br>", run_text)
+                    needle = f"「{shown}」={want_of(attrs)}"
+                    if needle not in line:
+                        missing.append(f"{name}!{coord} 部分文字色「{run_text[:40]}」")
+                    else:   # 同じ run が複数あるとき、1件の注記で全部を賄わない
+                        line = line.replace(needle, "", 1)
+    return total, missing
+
+def _pptx_state(src, text):
+    z = zipfile.ZipFile(src)
+    flds = []
+    for n in z.namelist():
+        if re.match(r"ppt/slides/slide\d+\.xml$", n):
+            flds += [e.get("type", "") for e in _walk_no_fb(ET.fromstring(z.read(n))) if e.tag == A + "fld"]
+    notes = _notes(text, "フィールド:")
+    missing = [] if len(notes) >= len(flds) else [f"a:fld 注記{len(notes)}件/元{len(flds)}件"]
+    return len(flds), missing
+
+
+def _split_embedded(text):
+    """(埋め込みブロックを除いた本文, [(パーツ, 深さ, ブロック本文)])。最上位のブロックだけ。"""
+    main, blocks, cur, depth = [], [], None, 0
+    for line in text.split("\n"):
+        m = _EMBED_START.match(line)
+        if cur is None and m:
+            cur, depth = [json.loads(m.group(1)), int(m.group(2)), []], 1
+            continue
+        if cur is not None:
+            if m:
+                depth += 1
+            elif line == "<!-- /embedded-xlsx -->":
+                depth -= 1
+                if depth == 0:
+                    blocks.append((cur[0], cur[1], "\n".join(cur[2]))); cur = None
+                    continue
+            cur[2].append(line)
+            continue
+        main.append(line)
+    if cur is not None:   # 閉じていないブロックは本文に残し、残余として現れる
+        main += cur[2]
+    return "\n".join(main), blocks
+
+
+def _book_state(z, part):
+    """埋め込みブックの状態: "ok"（展開されるはず）/ "broken" / None（対象外）。
+
+    上限は変換器と同じ値を目次で独立に見る。zip で xl/workbook.xml があっても、
+    こちらが xlsx として抽出できないもの（rels・シートが無い、XML が壊れている等）は
+    broken: 変換器も展開できず理由つきで未展開と書く設計なので、欠落ではなく
+    その注記の有無を要求する（2026-12-12 独立検証で、変換直後でも欠落1になった）。
+    逆に、こちらが読めるブックを変換器が展開できなければ欠落のままにする
+    （MD の「変換に失敗」という自己申告で合格にしない。変換器側の不具合として出る）。
+    """
+    import io
+    if part not in z.namelist() or z.getinfo(part).file_size > MAX_EMBED_PART_BYTES:
+        return None
+    data = z.read(part)
+    if not zipfile.is_zipfile(io.BytesIO(data)):
+        return None
+    with zipfile.ZipFile(io.BytesIO(data)) as inner:
+        if "xl/workbook.xml" not in inner.namelist() \
+                or sum(i.file_size for i in inner.infolist()) > MAX_EMBED_UNCOMPRESSED \
+                or len(inner.infolist()) > MAX_EMBED_ENTRIES:
+            return None
+    try:
+        extract_xlsx(io.BytesIO(data))
+        _xlsx_state(zipfile.ZipFile(io.BytesIO(data)), "")
+    except Exception:
+        return "broken"
+    return "ok"
+
+
+def _check_embedded(z, blocks, depth=0, chain=(), main_text=""):
+    """埋め込み xlsx の照合。(断片数, 欠落, 残余, 状態数, 状態欠落, 展開数)
+
+    見るのはパーツごとの展開ブロックの有無と内側の中身で、参照回数は見ていない
+    （同じブックへの複数参照の片方削除・ブロック複製は通る。docs/limitations.md）。
+    """
+    import hashlib
+    import io
+    total, missing, residue, st_total, st_missing, n = 0, [], "", 0, [], 0
+    if depth < MAX_EMBED_DEPTH:
+        for part in sorted(z.namelist()):
+            if not (part.lower().endswith(".xlsx") or "/embeddings/" in part):
+                continue
+            state = _book_state(z, part)
+            if state is None or hashlib.sha256(z.read(part)).hexdigest() in chain:
+                continue
+            if state == "broken":
+                if part not in [b[0] for b in blocks] and not any(
+                        l.startswith("> 【変換器】") and f"未展開: {part}" in l
+                        for l in main_text.split("\n")):
+                    missing.append(f"壊れた埋め込みブックの未展開注記が無い {part}")
+            elif part not in [b[0] for b in blocks]:
+                missing.append(f"埋め込みブック未展開 {part}")
+    for part, _d, body in blocks:
+        if part not in z.namelist():
+            missing.append(f"元に無い埋め込みブロック {part}")
+            continue
+        if z.getinfo(part).file_size > MAX_EMBED_PART_BYTES:   # 目次で止める（読んでから判定しない）
+            missing.append(f"上限超過パーツの埋め込みブロック {part}")
+            continue
+        data = z.read(part)
+        inner_main, inner_blocks = _split_embedded(body)
+        try:
+            t, miss, res, _o, st, stm = _check_xlsx_text(io.BytesIO(data), inner_main)
+            iz = zipfile.ZipFile(io.BytesIO(data))
+        except Exception as ex:
+            missing.append(f"埋め込みブロックを xlsx として照合できない {part}（{type(ex).__name__}）")
+            continue
+        n += 1
+        total += t; missing += [f"{part}: {x}" for x in miss]; residue += res
+        st_total += st; st_missing += [f"{part}: {x}" for x in stm]
+        with iz:
+            t, miss, res, st, stm, nn = _check_embedded(
+                iz, inner_blocks, depth + 1, chain + (hashlib.sha256(data).hexdigest(),),
+                inner_main)
+        total += t; missing += miss; residue += res; st_total += st; st_missing += stm; n += nn
+    return total, missing, residue, st_total, st_missing, n
+
+
+def _check_xlsx_text(src, text):
+    """xlsx 1件（埋め込みブロック除去済み）の照合。埋め込みブックにも同じ定義を使う。"""
+    cells = extract_xlsx(src)
+    frags = [v for _, v, k in cells]
+    visible, _ = split_md(text, "xlsx")
+    strs = [v for _, v, k in cells if k in ("str", "aux")]
+    ordered_strs = [v for key, v, k in cells if k == "str" and not key.endswith("(comment)")]
+    nums = [v for _, v, k in cells if k == "num"]
+    missing, _, residue = match(strs + nums, visible, False)
+    num_set = Counter(nums)
+    missing = [m for m in missing if m not in num_set or m in strs]
+    raw = COMMENT_RE.sub("", text)
+    for key, v, k in cells:
+        if k == "formula":
+            if f"数式 {v}" not in _sheet_section(raw, key.split("!")[0]):
+                missing.append(f"{key}{v}")
+        elif k == "num" and not _num_present(_sheet_section(raw, key.split("!")[0]),
+                                              key.split("!")[1], v):
+            missing.append(f"{key}={v}")
+    if hasattr(src, "seek"):
+        src.seek(0)
+    st_total, st_missing = _xlsx_state(zipfile.ZipFile(src), text)
+    return len(frags), missing, residue, match(ordered_strs, visible, True)[1], st_total, st_missing
+
+
+
+def _hash_ok(src, text):
+    """冒頭の sha256 が全長で元ファイルと一致するか（古いMD・別ファイルのMDを通さない）。"""
+    import hashlib
+    m = re.search(r"<!-- forge-md [^>]*sha256: ([0-9a-f]{16,64}) -->", text)
+    return bool(m) and len(m.group(1)) == 64 \
+        and m.group(1) == hashlib.sha256(Path(src).read_bytes()).hexdigest()
+
+
 def check_one(src: Path, md: Path, revision_scan=None, pdf_reader=None):
     """資料1件の照合。docx に未確定の変更履歴があれば TrackedChangesError（MDは読まない）。
 
@@ -632,6 +950,8 @@ def check_one(src: Path, md: Path, revision_scan=None, pdf_reader=None):
                 "residue_chars": r["residue_chars"], "residue_sample": r.get("residue_sample", ""),
                 "missing_samples": r["missing_samples"], "numbered_paragraphs": 0,
                 "label_misplaced": 0, "track_revisions_setting": None,
+                "source_hash_ok": _hash_ok(src, text), "embedded_workbooks": 0,
+                "state_checks": 0, "state_missing": 0, "state_missing_samples": [],
                 "pdf_format": r["pdf_format"], "_numbered": []}
     if kind == "docx":
         if revision_scan is None:
@@ -639,54 +959,43 @@ def check_one(src: Path, md: Path, revision_scan=None, pdf_reader=None):
         elif revision_scan.total:
             raise docx_revisions.TrackedChangesError(revision_scan)
     text = md.read_text(encoding="utf-8")
+    hash_ok = _hash_ok(src, text)
+    text, blocks = _split_embedded(text)   # 埋め込みは内側を別に照合（本文の残余に混ぜない）
     numbered, misplaced = [], 0
     if kind == "docx":
         text, numbered, misplaced = strip_declared_labels(text)
     visible, n_notes = split_md(text, kind)
-    ordered_n = None
+    ordered_n, st_total, st_missing = None, 0, []
     if kind == "docx":
         body, extras = extract_docx(src)
         frags = body + extras
+        total = len(frags)
         missing, _, residue = match(frags, visible, False)
         _, ordered_n, _ = match(body, visible, True)
+        st_total, st_missing = _docx_state(src, text)
     elif kind == "xlsx":
-        cells = extract_xlsx(src)
-        frags = [v for _, v, k in cells]
-        strs = [v for _, v, k in cells if k in ("str", "aux")]
-        ordered_strs = [v for key, v, k in cells if k == "str" and not key.endswith("(comment)")]
-        nums = [v for _, v, k in cells if k == "num"]
-        missing, _, residue = match(strs + nums, visible, False)
-        num_set = Counter(nums)   # 数値の欠落判定は下の座標つき確認が正。ここでは残余計算のため消費するだけ
-        missing = [m for m in missing if m not in num_set or m in strs]
-        # 数値は表記ゆれ(8 / 8.0 / 日付の元値)があるため、座標つき `X=値` と元値タグで確認する
-        raw = COMMENT_RE.sub("", text)
-        miss_n = 0
-        for key, v, k in cells:
-            if k == "formula":
-                if f"数式 {v}" not in _sheet_section(raw, key.split("!")[0]):
-                    missing.append(f"{key}{v}")
-                continue
-            if k != "num":
-                continue
-            coord = key.split("!")[1]
-            if not _num_present(_sheet_section(raw, key.split("!")[0]), coord, v):
-                miss_n += 1
-                missing.append(f"{key}={v}")
-        ordered_n = match(ordered_strs, visible, True)[1]
+        total, missing, residue, ordered_n, st_total, st_missing = _check_xlsx_text(src, text)
     elif kind == "pptx":
         frags = extract_pptx(src)
+        total = len(frags)
         missing, _, residue = match(frags, visible, False)
+        st_total, st_missing = _pptx_state(src, text)
     else:
         return None
-    total = len(frags)
+    e_total, e_missing, e_residue, e_st, e_stm, e_n = _check_embedded(zipfile.ZipFile(src), blocks, main_text=text)
+    total += e_total; missing += e_missing; residue += e_residue
+    st_total += e_st; st_missing += e_stm
     return {
         "file": src.name, "kind": kind, "fragments": total, "matched": total - len(missing),
         "missing": len(missing), "coverage_pct": round(100.0 * (total - len(missing)) / total, 2) if total else 100.0,
         "order_reversals": ordered_n, "converter_lines": n_notes,
         "residue_chars": len(residue), "residue_sample": residue[:80],
-        "missing_samples": [m[:60] for m in missing[:10]],
+        "missing_samples": [x[:60] for x in missing[:10]],
         "numbered_paragraphs": len(numbered), "label_misplaced": misplaced,
         "track_revisions_setting": revision_scan.track_revisions if kind == "docx" else None,
+        "source_hash_ok": hash_ok, "embedded_workbooks": e_n,
+        "state_checks": st_total, "state_missing": len(st_missing),
+        "state_missing_samples": [x[:80] for x in st_missing[:10]],
         "pdf_format": None, "_numbered": numbered,
     }
 
@@ -943,7 +1252,8 @@ def main(argv=None, prog=None) -> int:
         numbered = r.pop("_numbered")
         r["pdf"] = pdf_check(e.path, md, numbered, args.pdf_timeout) if args.pdf else {"status": "not_requested"}
         results.append(r)
-        if r["missing"] or r["residue_chars"] or r["label_misplaced"] or (r.get("pdf_format") or {}).get("aux_missing"):
+        if r["missing"] or r["residue_chars"] or r["label_misplaced"] or r.get("state_missing") \
+                or not r.get("source_hash_ok", True) or (r.get("pdf_format") or {}).get("aux_missing"):
             rc = 1
     print(f"{'資料':<28}{'断片':>6}{'一致':>6}{'欠落':>5}{'率%':>8}{'順序逆転':>8}{'変換器行':>8}{'余分字':>7}{'採番':>6}")
     for r in results:
@@ -958,6 +1268,10 @@ def main(argv=None, prog=None) -> int:
                   f"{r['pdf_format']['aux_missing_samples']}")
         if (r.get("pdf_format") or {}).get("unmapped_in_md"):
             print(f"    対応付けられない文字（U+FFFD）: {r['pdf_format']['unmapped_in_md']}字")
+        if r.get("state_missing"):
+            print(f"    状態注記の欠け: {r['state_missing']}/{r['state_checks']}件 {r['state_missing_samples']}")
+        if not r.get("source_hash_ok", True):
+            print("    冒頭 sha256 が全長でない、または元ファイルと一致しない（古いMDの疑い）")
         if r["label_misplaced"]:
             print(f"    申告位置に無い採番ラベル: {r['label_misplaced']}")
         if r.get("track_revisions_setting"):

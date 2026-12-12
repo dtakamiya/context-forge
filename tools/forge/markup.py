@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import hashlib
 import re
+import zipfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
-CONVERTER_VERSION = "1.3"
+CONVERTER_VERSION = "1.4"
 
 
 def src(file: str, locator: str) -> str:
@@ -56,11 +58,57 @@ def md_table(rows: list[list[str]]) -> list[str]:
     return out
 
 
-def front_matter(path: Path, kind: str) -> list[str]:
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+_DOCPROPS = ("title", "subject", "creator", "lastModifiedBy", "created", "modified",
+             "revision", "version", "keywords", "category", "description",
+             "Application", "AppVersion", "Company", "Template", "Manager")
+
+
+def _docprops(path: Path) -> list[str]:
+    """Office の docProps（版・作成日時等。本文ではないが、版の食い違いの素材になる）。
+
+    読めない docProps で変換を落とさない。その事実だけ残す。
+    """
+    if not zipfile.is_zipfile(path):
+        return []
+    facts, broken = [], []
+    with zipfile.ZipFile(path) as z:
+        for part in ("docProps/core.xml", "docProps/app.xml", "docProps/custom.xml"):
+            if part not in z.namelist():
+                continue
+            try:
+                root = ET.fromstring(z.read(part))
+            except Exception:
+                broken.append(part)
+                continue
+            for el in root.iter():
+                name = el.tag.split("}")[-1]
+                if part.endswith("custom.xml") and name == "property" and el.get("name"):
+                    val = "".join(el.itertext()).strip()
+                    if val:
+                        facts.append(f"custom.{el.get('name')}={val}")
+                elif name in _DOCPROPS and (el.text or "").strip():
+                    facts.append(f"{name}={el.text.strip()}")
+    out = []
+    if facts:
+        out.append(note("文書プロパティ（docProps。本文ではなく、ファイルに保存されたメタデータ。"
+                        "本文中の版表示と食い違うことがあり、どちらが正しいかは判定しない）: "
+                        + "; ".join(facts)))
+    if broken:
+        out.append(note("文書プロパティを読めなかったパーツ: " + ", ".join(broken)))
+    return out
+
+
+def front_matter(path: Path, kind: str, rel: str = None) -> list[str]:
+    """sha256 は全長（検証器が元ファイルと照合する）。rel は入力ルートからの相対パス。
+
+    絶対パスは書かない。rel 未指定（直接変換・埋め込み展開）ではファイル名だけ。
+    """
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    shown = (rel or path.name).replace("--", "- -")
     return [
-        f"<!-- forge-md {CONVERTER_VERSION} | source: {path.name} | type: {kind} | sha256: {digest} -->",
+        f"<!-- forge-md {CONVERTER_VERSION} | source: {shown} | type: {kind} | sha256: {digest} -->",
         note("このファイルは元資料の忠実な文字起こしである。要約・言い換え・補完はしていない。"
              "原文以外の可視文言は『> 【変換器】』行と『〔…〕』見出しだけ。出所は <!-- src: --> コメント。"),
+        *_docprops(path),
         "",
     ]

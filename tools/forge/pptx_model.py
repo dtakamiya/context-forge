@@ -56,6 +56,7 @@ class Shape:
     media_refs: list = field(default_factory=list)  # [(参照の種類, パーツ名 | "external:URL" | "unresolved:rId")]
     graphic: tuple = None        # グラフ/SmartArt 参照 (embedded.graphic_items の1件)
     ole: dict = None             # OLE の事実 {progId, part, name, extra}
+    fields: list = field(default_factory=list)  # a:fld [(type, 保存された結果)]
 
     def vis_box(self):
         """描画上の外接矩形（回転を反映した軸平行の箱）。box が無ければ None。"""
@@ -300,6 +301,8 @@ class _Walker:
                              "part": self.rels.get(rid, ("", f"unresolved:{rid}"))[1],
                              "extra": "; ".join([f"name={ole.get('name')!r}"] + [f"{k}={ole.get(k)}"
                                                 for k in ("showAsIcon", "imgW", "imgH") if ole.get(k)])}
+        s.fields = [(f.get("type", ""), (f.find(a("t")).text or "") if f.find(a("t")) is not None else "")
+                    for f in el.iter(a("fld"))]
         if tag == "cxnSp":
             self._connector(el, s, sppr, box, fh, fv)
         self.shapes.append(s)

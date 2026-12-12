@@ -38,10 +38,16 @@ def _embedded_items(z, prefix: str, uris) -> dict:
     """
     charts, diagrams = embedded.chart_parts(z, prefix), embedded.diagram_parts(z, prefix)
     refs_c, refs_d = uris[URI_CHART] + uris[URI_CHARTEX], uris[URI_DGM]
-    books = 0
+    book_parts = []
     for part in charts:
-        books += sum(1 for e in etree.fromstring(z.read(part)).iter()
-                     if e.tag.split("}")[1] == "externalData")
+        for e in etree.fromstring(z.read(part)).iter():
+            if e.tag.split("}")[1] == "externalData":
+                rid = e.get(f"{{{embedded.R}}}id")
+                book_parts.append(embedded.rels(z, part).get(rid, ("", f"unresolved:{rid}"))[1])
+    books_un, books_out = _book_counts(z, book_parts)
+    part_names = [n for n in sorted(z.namelist()) if embedded.is_embed_candidate(n)
+                  and embedded.book_status(z, n)[0] in ("xlsx", "too_large")]
+    parts_un, parts_out = _book_counts(z, part_names)
     return {
         "charts": _item(max(0, refs_c - len(charts)),
                         "未出力のグラフ参照（参照先パーツが無い分）。output はグラフパーツ数で、"
@@ -49,16 +55,46 @@ def _embedded_items(z, prefix: str, uris) -> dict:
                         "軸目盛り・データラベルの描画文字列と色・配置は未出力（数えていない）",
                         output=len(charts), references=refs_c,
                         chartex=sum(1 for c in charts if etree.fromstring(z.read(c)).tag.startswith(f"{{{URI_CHARTEX}}}"))),
-        "chart_embedded_workbooks": _item(books, "グラフの externalData（埋め込みブック）の数。"
-                                          "中身は未転記（グラフXMLのキャッシュは出力。キャッシュと食い違う可能性は判定しない）"),
+        "chart_embedded_workbooks": _item(books_un, "未展開のグラフ externalData（埋め込みブック）。"
+                                          "output は xlsx として展開した数（キャッシュも別に出力し、"
+                                          "食い違いは直さない）。未展開は参照切れ・xlsx でない・上限超過・変換失敗で、"
+                                          "理由はMDに書く", output=books_out, total=len(book_parts)),
         "smartart": _item(max(0, refs_d - len(diagrams)),
                           "未出力の SmartArt 参照（データパーツが無い分）。output はデータパーツ数で、"
                           "図形テキストと接続 id 関係を出力済み。描画パーツは同じ文字のコピーのため本文未出力、"
                           "レイアウトの意味は解釈していない",
                           output=len(diagrams), references=refs_d),
+        "embedded_workbook_parts": _item(
+            parts_un, "未展開の埋め込みブック・パーツ（上限超過・変換失敗。上限超過は中身未確認の"
+            "候補を含む）。OLE/グラフの項目が参照数なのに対し、こちらはパッケージ内のパーツ数で、"
+            "参照から辿れない孤児やマスタ/コメント内参照だけのブックもここに現れる"
+            "（同じパーツへの複数参照は1つ）。output は展開できるパーツ数、理由はMD",
+            output=parts_out, total=len(part_names), parts=part_names),
     }
 URI_DGM = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
 DOCX_STORY = re.compile(r"word/(document|header\d*|footer\d*|footnotes|endnotes|comments)\.xml$")
+
+
+def _book_counts(z, parts):
+    """(未展開, 展開)。形と上限だけでなく、実際に xlsx 変換できるかで決める（壊れたブックを展開済みにしない）。"""
+    out = sum(1 for p_ in parts if embedded.book_convertible(z, p_))
+    return len(parts) - out, out
+
+
+def _ole_item(z, parts, method):
+    un, out = _book_counts(z, parts)
+    return _item(un, method + "。count は未展開（任意 OLE・参照切れ・上限超過・変換失敗。理由はMD）、"
+                 "output は埋め込み xlsx として展開した数", output=out, total=len(parts))
+
+
+def _ole_parts(z, part_names, tag, rid_attr):
+    parts = []
+    for name in part_names:
+        rels = embedded.rels(z, name)
+        for el in _no_fb(list(etree.fromstring(z.read(name)).iter(tag))):
+            rid = el.get(rid_attr)
+            parts.append(rels.get(rid, ("", f"unresolved:{rid}"))[1])
+    return parts
 
 
 def _item(count: int, method: str, **extra) -> dict:
@@ -118,7 +154,8 @@ def _fields_without_result(roots) -> Counter:
 
 def docx(path: Path, stats) -> Dict[str, dict]:
     z = zipfile.ZipFile(path)
-    roots = [etree.fromstring(z.read(n)) for n in sorted(z.namelist()) if DOCX_STORY.match(n)]
+    story = [n for n in sorted(z.namelist()) if DOCX_STORY.match(n)]
+    roots = [etree.fromstring(z.read(n)) for n in story]
     uris = _graphic_uris(roots)
     fields = _fields_without_result(roots)
     unsup = Counter(u.split(" @ ")[0] for u in stats.unsupported)
@@ -134,16 +171,42 @@ def docx(path: Path, stats) -> Dict[str, dict]:
                         "代替テキストも現状は出していない）"),
         "media_files": _item(_media(z, "word/media/"), "word/media/ 配下のファイル数"),
         **_embedded_items(z, "word/", uris),
-        "ole_objects": _item(_count(roots, f"{{{O}}}OLEObject"), "o:OLEObject の数"),
+        "ole_objects": _ole_item(z, _ole_parts(z, story, f"{{{O}}}OLEObject", f"{{{embedded.R}}}id"),
+                                 "o:OLEObject の数"),
         "video": _item(_count(roots, f"{{{WP15}}}webVideoPr") + _count(roots, f"{{{A}}}videoFile"),
                        "wp15:webVideoPr（オンラインビデオ）と a:videoFile の数"),
         "unsupported_numbering": _item(sum(unsup.values()), "変換器が採番ラベルを再現できなかった段落数（書式別内訳あり。"
                                        "MD に変換器注記あり）", by_format=dict(unsup)),
         "fields_without_result": _item(sum(fields.values()), "結果テキストの無いフィールド（fldChar begin〜end で separate 後に"
                                        "文字が無いもの、文字の無い fldSimple）。命令の種類別内訳あり", by_type=dict(fields)),
+        "hidden_white_text": _item(0, "無印のまま本文化した隠し・白文字。output は変換器行で名指しした"
+                                   "隠し文字（w:vanish/w:webHidden）の run 数、white は白文字"
+                                   "（w:color=FFFFFF の直接書式）。スタイル継承・テーマ色・背景との"
+                                   "組合せで見えない文字は未判定（数えていない）",
+                                   output=stats.hidden_runs, white=stats.white_runs),
+        "fields": _item(0, "出所不明のまま本文化したフィールド結果。output は命令と保存された結果を"
+                        "変換器行に書いたフィールド数（結果は写しで再計算していない）",
+                        output=stats.fields),
+        "nested_tables": _item(stats.nested_tables, "入れ子表の数（本文・付随パーツ・コメント・テキストボックス）。文字は外側セルまたは"
+                               "段落の並びに保持するが、行・列の対応は平文化で失われている（存在・場所・行列数はMDに注記）"),
+        "denominators": _item(0, "分母（喪失ではない）: 走査したパーツ・段落・表・メディアの総数。"
+                              "各項目の count はこの母数に対する未出力・未展開の数",
+                              story_parts=len(story), paragraphs=_count(roots, f"{{{W}}}p"),
+                              tables=_count(roots, f"{{{W}}}tbl"), media_files=_media(z, "word/media/")),
         "unanchored_comments": _item(len(stats.comments_unanchored), "本文中に commentReference も commentRangeStart も"
                                      "無く、末尾『アンカー不明』に置いたコメント数", ids=stats.comments_unanchored),
     }
+
+
+def _pptx_comment_count(z):
+    n = 0
+    for part in sorted(x for x in z.namelist() if re.match(r"ppt/comments/.*\.xml$", x)):
+        try:
+            n += sum(1 for e in etree.fromstring(z.read(part)).iter()
+                     if e.tag.split("}")[-1] in ("cm", "comment"))
+        except Exception:
+            continue
+    return n
 
 
 # ------------------------------------------------------------------ pptx
@@ -209,7 +272,8 @@ def _pptx_stats_items(stats) -> Dict[str, dict]:
 def pptx(path: Path, stats=None) -> Dict[str, dict]:
     z = zipfile.ZipFile(path)
     names = z.namelist()
-    slides = [etree.fromstring(z.read(n)) for n in names if re.match(r"ppt/slides/slide\d+\.xml$", n)]
+    slide_names = [n for n in names if re.match(r"ppt/slides/slide\d+\.xml$", n)]
+    slides = [etree.fromstring(z.read(n)) for n in slide_names]
     masters = [etree.fromstring(z.read(n)) for n in names
                if re.match(r"ppt/(slideMasters/slideMaster|slideLayouts/slideLayout)\d+\.xml$", n)]
     uris = _graphic_uris(slides)
@@ -219,26 +283,60 @@ def pptx(path: Path, stats=None) -> Dict[str, dict]:
         both, half, none = both + (ends == 2), half + (ends == 1), none + (ends == 0)
     master_text = 0
     for m in masters:
-        for sp in m.iter(f"{{{P}}}sp"):
-            if sp.find(f".//{{{P}}}ph") is None and any((t.text or "").strip() for t in sp.iter(f"{{{A}}}t")):
+        for el in _no_fb(list(m.iter(f"{{{P}}}sp", f"{{{P}}}cxnSp", f"{{{P}}}graphicFrame"))):
+            if el.find(f".//{{{P}}}ph") is not None:
+                continue
+            target = el.find(f".//{{{A}}}tbl") if el.tag == f"{{{P}}}graphicFrame" else el.find(f"{{{P}}}txBody")
+            if target is not None and any((t.text or "").strip() for t in target.iter(f"{{{A}}}t")):
                 master_text += 1
+    pics = _no_fb([e for sl in slides for e in sl.iter(f"{{{P}}}pic")])
+    ole_pics = sum(1 for e in pics if any(a.tag == f"{{{P}}}oleObj" for a in e.iterancestors()))
+    placements = pptx_media.summary(stats.media)["pictures"] if stats is not None else None
     return {
-        "images": _item(_count(slides, f"{{{P}}}pic"), "スライド上の p:pic の数（画像内の文字は出力されない）"),
+        "images": _item(len(pics), "スライド XML 上の p:pic の数（mc:Fallback 除く。画像内の文字は出力されない）。"
+                        "image_transcripts.pictures は図形配置として歩いた数で、差"
+                        "（difference_from_picture_placements）は通常 OLE のプレビュー画像"
+                        "（ole_preview_pictures）など配置として出ない p:pic",
+                        ole_preview_pictures=ole_pics, picture_placements=placements,
+                        difference_from_picture_placements=None if placements is None else len(pics) - placements),
         "media_files": _item(_media(z, "ppt/media/"), "ppt/media/ 配下のファイル数"),
         "connectors_unconnected": _item(none, "p:cxnSp のうち stCxn も endCxn も無いもの（接続先が不明）"),
         "connectors_half_connected": _item(half, "p:cxnSp のうち片端だけ接続のもの"),
         "connectors_connected": _item(both, "参考: 両端接続の p:cxnSp（喪失ではない）"),
         **_embedded_items(z, "ppt/", uris),
-        "ole_objects": _item(_count(slides, f"{{{P}}}oleObj"), "p:oleObj の数"),
+        "ole_objects": _ole_item(z, _ole_parts(z, slide_names, f"{{{P}}}oleObj", f"{{{embedded.R}}}id"),
+                                 "p:oleObj の数"),
         "video_audio": _item(_count(slides, f"{{{A}}}videoFile") + _count(slides, f"{{{A}}}audioFile"),
                              "a:videoFile と a:audioFile の数"),
         "master_layout_ole_objects": _item(_count(masters, f"{{{P}}}oleObj"),
                                            "スライドマスタ/レイアウト上の p:oleObj（mc:Fallback 除く）。"
-                                           "スライド上の OLE とは別で、MDには出ない"),
-        "master_layout_text_shapes": _item(master_text, "スライドマスタ/レイアウト上の、プレースホルダでない文字入り図形の数"
-                                           "（描画には出るがMDには出ない）"),
+                                           "スライド上の OLE とは別に数える。配置・progId 等の事実はMDに出さないが、"
+                                           "埋め込み xlsx のブック自体は参照から辿れないブックとして末尾に展開されうる"
+                                           "（embedded_workbook_parts）。任意 OLE の中身は未転記"),
+        "master_layout_text_shapes": _item(0, "未出力のマスタ/レイアウト文字。output はプレースホルダでない"
+                                           "文字入りの図形・コネクタ・表の数で、文字をパーツごとに末尾へ出力済み"
+                                           "（どのスライドに描画されるかは言わない）", output=master_text),
+        "comments": _item(_pptx_comment_count(z), "ppt/comments/ のコメント数（件数だけMDに記録し、"
+                          "本文・作者・アンカーは未転記）"),
+        "denominators": _item(0, "分母（喪失ではない）: スライド・マスタ/レイアウト・メディア・図形の総数",
+                              slides=len(slides), masters_layouts=len(masters),
+                              media_files=_media(z, "ppt/media/"),
+                              shapes=sum(_count([sl], f"{{{P}}}{t}") for sl in slides
+                                         for t in ("sp", "cxnSp", "pic", "graphicFrame", "oleObj"))),
         **(_pptx_stats_items(stats) if stats is not None else {}),
     }
+
+
+def _other_font(book, cell_el) -> bool:
+    s = cell_el.get("s")
+    if s is None or not s.isdigit() or int(s) >= len(book.cell_xfs):
+        return False
+    fid = book.cell_xfs[int(s)].get("fontId", "0")
+    if not fid.isdigit() or int(fid) >= len(book.fonts):
+        return False
+    font = book.fonts[int(fid)]
+    return any((e := font.find(f"{{{S}}}{t}")) is not None and e.get("val") not in ("0", "false", "none")
+               for t in ("b", "i", "strike", "u"))
 
 
 # ------------------------------------------------------------------ xlsx
@@ -267,8 +365,26 @@ def xlsx(path: Path) -> Dict[str, dict]:
         **_embedded_items(z, "xl/", _graphic_uris(drawings)),
         "drawing_text_shapes": _item(0, "未出力の描画図形文字。output は文字入り図形 xdr:sp / xdr:cxnSp の数で、"
                                      "文字とアンカーを出力済み（文字なし図形・コネクタは数だけ）", output=shape_text),
-        "ole_objects": _item(sum(len(list(sh.iter(f"{{{S}}}oleObject"))) for sh in sheets),
-                             "シートの oleObject の数（progId・パーツはMDに記録、中身は未転記）"),
+        "ole_objects": _ole_item(z, _ole_parts(z, list(book.sheet_parts.values()),
+                                               f"{{{S}}}oleObject", f"{{{embedded.R}}}id"),
+                                 "シートの oleObject の数（progId・パーツはMDに記録）"),
+        "font_colors": _item(0, "未出力の文字色。output は既定書式と違う文字色をタグに書いた、値・数式の"
+                             "ある明示セル数、rich_runs は部分文字色の run 数、white はうち白文字セル数。"
+                             "empty_colored_cells は値なしの色つきセル（コメントだけのセルはタグが出るが"
+                             "こちらに含む）。行・列の既定書式だけのセル（c 要素なし）は数えていない",
+                             output=sum(1 for c in cells if book.font_color_token(c) and not book.is_empty(c)),
+                             rich_runs=sum(len(book.rich_color_runs(c)) for c in cells),
+                             white=sum(1 for c in cells if not book.is_empty(c)
+                                       and (book.font_color_token(c) or "").startswith("FFFFFF")),
+                             empty_colored_cells=sum(1 for c in cells
+                                                     if book.font_color_token(c) and book.is_empty(c))),
+        "other_text_formatting": _item(
+            sum(1 for c in cells if _other_font(book, c)),
+            "太字・斜体・取り消し線・下線のいずれかがある明示セル数（文字色以外はMDに出していない。"
+            "フォント名・大きさも出していないが数えていない）"),
+        "denominators": _item(0, "分母（喪失ではない）: シート・明示セル・描画パーツ・メディアの総数",
+                              sheets=len(sheets), explicit_cells=len(cells),
+                              drawings=len(drawings), media_files=_media(z, "xl/media/")),
         "hyperlinks": _item(sum(len(list(sh.iter(f"{{{S}}}hyperlink"))) for sh in sheets),
                             "セルハイパーリンクの数（表示文字はセル値として出るが、リンク先は出力されない）"),
         "threaded_comments": _item(threaded, "スレッドコメント（xl/threadedComments）の数（通常のセルコメントは出力するが、"

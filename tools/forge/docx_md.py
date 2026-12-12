@@ -10,6 +10,11 @@
   Word/LibreOffice が別ストーリーをどう数えるかは PDF 照合で確かめる対象（近似）。
 コメント: commentReference のある段落（無ければ commentRangeStart の段落）の直後に置く。
   表内の段落なら表の直後（行・列を明記）。特定できないものだけ末尾に「アンカー不明」。
+状態の印（2026-12-12 ブラインド検証で、隠し文字が無印で本文化した反省）: 本文の文字自体は
+  原文のまま残し、直前の変換器行で状態を名指しする。隠し文字（w:vanish / w:webHidden）・
+  白文字（w:color=FFFFFF。直接書式のみ。スタイル継承・テーマ色・背景との組合せは未判定）・
+  フィールド（命令と保存された結果。結果は写しで再計算していない）・入れ子表（文字は外側の
+  セルに平文化されるため、存在・場所・行列数を表の直後に注記）。箇条書きは ilvl で字下げする（採番はラベル自体が階層を示すため字下げしない）。
 変更履歴: 未確定の変更履歴があれば変換せず TrackedChangesError（tools/docx_revisions.py。
   検証器と共有するガード。承諾/却下の自動適用はしない）。w:trackRevisions が ON なだけで
   履歴の実体が無い資料は変換し、Stats.track_revisions に残す（警告は CLI 側）。
@@ -112,6 +117,10 @@ class Stats:
     comments_anchored: int = 0
     comments_unanchored: List[str] = field(default_factory=list)
     track_revisions: bool = False   # settings.xml の記録設定が ON（履歴の実体は無い。あれば変換自体を止める）
+    hidden_runs: int = 0
+    white_runs: int = 0
+    fields: int = 0
+    nested_tables: int = 0
 
 
 @dataclass
@@ -123,6 +132,79 @@ class Block:
     def render(self, fname: str, locator: str) -> List[str]:
         loc = locator + (" | " + " ; ".join(self.decls) if self.decls else "")
         return [src(fname, loc)] + self.lines
+
+
+def _run_text(r) -> str:
+    return "".join((e.text or "") if e.tag == _q("t") else ("\t" if e.tag == _q("tab") else "\n")
+                   for e in r.iter(_q("t"), _q("tab"), _q("br")))
+
+
+def _own_runs(p):
+    return [r for r in p.iter(_q("r")) if not _in_fallback(r) and not _in_txbx(r, p)]
+
+
+def _para_fields(p) -> list:
+    """段落内のフィールド [(命令, 保存された結果, 段落内で閉じたか)]。
+
+    fldSimple と fldChar begin/separate/end。段落をまたぐフィールドは段落ごとに
+    部分として出る（閉じていないことを明記する。命令が別段落なら命令は空になりうる）。
+    """
+    out, stack = [], []
+    for el in p.iter():
+        if _in_fallback(el) or _in_txbx(el, p):
+            continue
+        if el.tag == _q("fldSimple"):
+            out.append((el.get(_q("instr")) or "",
+                        "".join(t.text or "" for t in el.iter(_q("t"))), True))
+        elif el.tag == _q("fldChar"):
+            kind = el.get(_q("fldCharType"))
+            if kind == "begin":
+                stack.append({"instr": "", "sep": False, "result": []})
+            elif kind == "separate":
+                if not stack:
+                    stack.append({"instr": "", "sep": True, "result": []})
+                stack[-1]["sep"] = True
+            elif kind == "end":
+                f = stack.pop() if stack else {"instr": "", "sep": True, "result": []}
+                out.append((f["instr"], "".join(f["result"]), True))
+        elif el.tag == _q("instrText") and stack:
+            stack[-1]["instr"] += el.text or ""
+        elif el.tag == _q("t") and stack and stack[-1]["sep"]:
+            if not any(a.tag == _q("fldSimple") for a in el.iterancestors()):
+                stack[-1]["result"].append(el.text or "")
+    out += [(f["instr"], "".join(f["result"]), False) for f in stack]
+    return out
+
+
+def _state_notes(p, stats: Stats, where: str) -> list:
+    """隠し文字・白文字・フィールドの変換器行。文字自体は本文に原文のまま残す。"""
+    out = []
+    for r in _own_runs(p):
+        text = _run_text(r)
+        if not text.strip():
+            continue
+        rpr = r.find(_q("rPr"))
+        if rpr is None:
+            continue
+        def on(tag):
+            e = rpr.find(_q(tag))
+            return e is not None and e.get(_q("val")) not in ("0", "false", "off")
+        if on("vanish") or on("webHidden"):
+            stats.hidden_runs += 1
+            out.append(note(f"隠し文字: {where}中の「{text}」は隠し文字"
+                            "（w:vanish/w:webHidden。通常表示では見えない。"
+                            "本文に原文のまま残すが、生きている要件として読まないこと）"))
+        color = rpr.find(_q("color"))
+        if color is not None and (color.get(_q("val")) or "").upper() == "FFFFFF":
+            stats.white_runs += 1
+            out.append(note(f"白文字: {where}中の「{text}」は白文字"
+                            "（w:color=FFFFFF の直接書式。背景が白なら見えない）"))
+    for instr, result, closed in _para_fields(p):
+        stats.fields += 1
+        out.append(note(f"フィールド: {where} 命令=「{instr.strip()}」 結果=「{result}」"
+                        "（結果はファイルに保存された写しで、再計算・更新はしていない。"
+                        "手打ちの文字ではない" + ("）" if closed else "。この段落内で閉じていない部分）")))
+    return out
 
 
 def _labelled(text: str, res: Optional[numbering.Result]) -> str:
@@ -151,18 +233,22 @@ def _add_para(block: Block, p, res, stats: Stats, where: str, styles: dict,
     """段落を block に追記。出力したら True。空段落でも採番ラベルがあれば出す（描画される文字のため）。"""
     text = _own_text(p).strip()
     if not text and (res is None or res.kind not in ("number", "unsupported")):
-        return False
+        notes = _state_notes(p, stats, "この位置の文字の無い段落")   # 結果の無いフィールド等
+        block.lines += notes
+        return bool(notes)
     _count(res, stats)
     if res is not None and res.kind == "unsupported":
         block.lines.append(_unsupported_note(res, where, stats))
+    block.lines += _state_notes(p, stats, "次の段落")
     lvl = _heading_level(p, styles) if headings else 0
     body = _labelled(text, res)
+    indent = "  " * res.ilvl if res is not None and res.kind == "bullet" and not lvl else ""
     if lvl:
         line = f"{'#' * min(lvl, 6)} {body}"
     elif res is not None and res.kind == "bullet":
-        line = f"{prefix}- {body}"
+        line = f"{prefix}{indent}- {body}"
     else:
-        line = f"{prefix}{body}"
+        line = f"{prefix}{indent}{body}"
     first = sum(l.count("\n") + 1 for l in block.lines) + 1   # 本文に改行があっても印字行で数える
     block.lines.append(line)
     decl = res.declaration(f"L{first}") if res is not None else None
@@ -187,8 +273,18 @@ def _table(tbl, num_body, num_tb, stats: Stats, where: str) -> Block:
                 vm = None if v is None else (v.get(_q("val")) or "continue")
             md_col = len(row) + 1
             line_no = 1 if ri == 1 else ri + 1   # 2行目はGFMの区切り行
+            for nt in tc.iter(_q("tbl")):
+                if _in_fallback(nt):
+                    continue
+                stats.nested_tables += 1
+                nrows = nt.findall(_q("tr"))
+                notes.append(note(f"入れ子表: {where} 行{ri}列{ci} のセル内に入れ子表がある"
+                                  f"（{len(nrows)}行×最大{max((len(r.findall(_q('tc'))) for r in nrows), default=0)}列）。"
+                                  "文字は外側セルの中に <br> 区切りで平文化されており、"
+                                  "入れ子表の行・列の対応はこのMDでは失われている"))
             texts = []
             for p in _paras(tc):
+                notes += _state_notes(p, stats, f"{where} 行{ri}列{ci} のセル")
                 res = (num_tb if _in_txbx(p, tc) else num_body).next(p)
                 text = _own_text(p)
                 if text == "" and (res is None or res.kind not in ("number", "unsupported")):
@@ -219,6 +315,35 @@ def _table(tbl, num_body, num_tb, stats: Stats, where: str) -> Block:
     return block
 
 
+def _nested_notes(el, stats: Stats, where: str) -> List[str]:
+    """段落だけを出す場所（付随パーツ・コメント・テキストボックス）の入れ子表の注記。
+
+    本文の表は _table が注記するが、ここは表の区別自体が未対応で段落の並びになる。
+    注記も喪失計数も無いと、検証器（ヘッダ等も数える）が変換直後でも欠けに数え、
+    喪失は count=0 で黙った（2026-12-12 独立検証）。
+    """
+    out = []
+    for tbl in el.iter(_q("tbl")):
+        if _in_fallback(tbl):
+            continue
+        nested = False
+        for a in tbl.iterancestors():
+            if a.tag == _q("tc"):
+                nested = True
+                break
+            if a is el:
+                break
+        if not nested:
+            continue
+        stats.nested_tables += 1
+        rows = tbl.findall(_q("tr"))
+        out.append(note(f"入れ子表: {where} に入れ子表がある"
+                        f"（{len(rows)}行×最大{max((len(r.findall(_q('tc'))) for r in rows), default=0)}列）。"
+                        "この場所は段落の並びとして出しており、表と入れ子表の行・列の対応は"
+                        "このMDでは失われている"))
+    return out
+
+
 def _cell_of(p, tbl) -> str:
     """表 tbl 内の段落 p の位置（行・列。入れ子表は外側の表のセル）。"""
     tc = tr = None
@@ -242,6 +367,7 @@ class Comment:
     date: str
     paras: list
     anchor_text: str = ""
+    el: object = None   # w:comment 要素（入れ子表の注記用）
 
 
 def _comments(z: zipfile.ZipFile) -> Dict[str, Comment]:
@@ -251,7 +377,7 @@ def _comments(z: zipfile.ZipFile) -> Dict[str, Comment]:
     out = {}
     for c in root.findall(_q("comment")):
         cid = c.get(_q("id"))
-        out[cid] = Comment(cid, c.get(_q("author")) or "作者不明", c.get(_q("date")) or "日時なし", _paras(c))
+        out[cid] = Comment(cid, c.get(_q("author")) or "作者不明", c.get(_q("date")) or "日時なし", _paras(c), el=c)
     return out
 
 
@@ -306,6 +432,8 @@ def _comment_block(c: Comment, fname: str, where: str, num: numbering.Numberer,
                             "（以下、コメント本文を原文のまま引用）"))
     for p in c.paras:
         _add_para(block, p, num.next(p), stats, f"コメントid={c.cid}", styles, prefix="> ", headings=False)
+    if c.el is not None:
+        block.lines += _nested_notes(c.el, stats, f"コメントid={c.cid}")
     return block.render(fname, f"word/comments.xml コメントid={c.cid}") + [""]
 
 
@@ -396,6 +524,7 @@ class _Doc:
             for q in _paras(tb):
                 _add_para(tblock, q, self.num_tb.next(q), self.stats,
                           f"段落{self.n_p}内のテキストボックス{k}", self.styles, prefix="> ", headings=False)
+            tblock.lines += _nested_notes(tb, self.stats, f"段落{self.n_p}内のテキストボックス{k}")
             out += tblock.render(self.fname, f"段落{self.n_p}内のテキストボックス{k}") + [""]
         return out
 
@@ -443,6 +572,9 @@ class _Doc:
                     i += 1
                     blocks += block.render(self.fname, f"{name} 段落{i}") + [""]
                 blocks += self._embedded(p, name)
+            nested = _nested_notes(root, self.stats, name)
+            if nested:
+                blocks += [src(self.fname, f"{name} 入れ子表")] + nested + [""]
             if blocks:
                 out.append(struct_heading(f"付随パーツ: {name}"))
                 out += blocks
@@ -458,17 +590,22 @@ def _refs_in_parts(z: zipfile.ZipFile) -> Dict[str, str]:
     return out
 
 
-def convert_with_stats(path: Path):
+def convert_with_stats(path: Path, rel: str = None):
     """(MD文字列, Stats)。Stats は喪失レポート（forge/loss.py）が使う。
 
     未確定の変更履歴があれば docx_revisions.TrackedChangesError（MDは作らない）。
     """
+    embedded.begin_top()
     revisions = docx_revisions.ensure_no_tracked_changes(path)
     z = zipfile.ZipFile(path)
     doc = _Doc(z, path.name)
     doc.stats.track_revisions = revisions.track_revisions
     body = etree.fromstring(z.read("word/document.xml")).find(_q("body"))
-    out = front_matter(path, "docx")
+    out = front_matter(path, "docx", rel)
+    out.append(note("読み順: 本文は word/document.xml の文書順（段落・表）。テキストボックスは"
+                    "それを含む段落の直後、グラフ/SmartArt/OLE は参照する段落・表の直後、"
+                    "ヘッダ/フッタ・脚注等は末尾。浮動図形・段組みの見た目上の順序ではない。"))
+    out.append("")
     out += doc.body(body)
     out += doc.extras()
     out += doc.unanchored()
@@ -476,5 +613,5 @@ def convert_with_stats(path: Path):
     return "\n".join(out).rstrip() + "\n", doc.stats
 
 
-def convert(path: Path) -> str:
-    return convert_with_stats(path)[0]
+def convert(path: Path, rel: str = None) -> str:
+    return convert_with_stats(path, rel)[0]

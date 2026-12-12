@@ -78,13 +78,19 @@ class BookXml:
         } for d in wb.iter(q("definedName"))]
         self.sst = self._shared_strings()
         self.theme = self._theme_palette()
+        self.sst_runs = []   # indexed 色の解決に styles が要るため、末尾で埋める
         styles = etree.fromstring(z.read("xl/styles.xml")) if "xl/styles.xml" in z.namelist() else None
         self.fills = list(styles.find(q("fills"))) if styles is not None and styles.find(q("fills")) is not None else []
         xfs = styles.find(q("cellXfs")) if styles is not None else None
         self.cell_xfs = list(xfs) if xfs is not None else []
+        fonts = styles.find(q("fonts")) if styles is not None else None
+        self.fonts = list(fonts) if fonts is not None else []
         dxfs = styles.find(q("dxfs")) if styles is not None else None
         self.dxfs = list(dxfs) if dxfs is not None else []
         self.indexed = self._indexed_colors(styles)
+        if "xl/sharedStrings.xml" in z.namelist():
+            self.sst_runs = [[self._run_color(r) for r in si.findall(q("r"))]
+                             for si in etree.fromstring(z.read("xl/sharedStrings.xml")).iter(q("si"))]
 
     def _shared_strings(self) -> List[str]:
         if "xl/sharedStrings.xml" not in self.zip.namelist():
@@ -186,6 +192,51 @@ class BookXml:
                 probe.set("s", el.get(attr))
                 n += self.solid_fill_token(probe) is not None
         return n
+
+    # -------------------------------------------------------------- 文字色
+    def _font_color(self, xf) -> Optional[str]:
+        fid = xf.get("fontId", "0") if xf is not None else "0"
+        if not fid.isdigit() or int(fid) >= len(self.fonts):
+            return None
+        color = self.fonts[int(fid)].find(q("color"))
+        return self.color_token(color) if color is not None else None
+
+    def default_font_color(self) -> Optional[str]:
+        """cellXfs[0] の文字色。セルごとのタグはこれと違うときだけ付ける（冒頭に1回明記）。"""
+        return self._font_color(self.cell_xfs[0]) if self.cell_xfs else None
+
+    def font_color_token(self, cell_el) -> Optional[str]:
+        """明示セルの文字色が既定（cellXfs[0]）と違うときだけ色トークン。
+
+        凡例で意味を持つ赤字・白文字を落とさないためのもので、色の意味は解釈しない。
+        太字・下線・取り消し線等の他の文字書式は対象外（docs/limitations.md）。
+        """
+        s = cell_el.get("s")
+        xf = self.cell_xfs[int(s)] if s is not None and s.isdigit() and int(s) < len(self.cell_xfs) else None
+        token = self._font_color(xf) if xf is not None else None
+        return token if token and token != self.default_font_color() else None
+
+    def rich_color_runs(self, cell_el) -> list:
+        """部分書式（sharedStrings / inlineStr の r）のうち文字色のある [(文字, 色)]。
+
+        セル全体の文字色とは別。色指定の無い run は出さない（セル側の書式に従う）。
+        """
+        runs = []
+        if cell_el.get("t") == "s":
+            v = cell_el.find(q("v"))
+            idx = int(v.text) if v is not None and (v.text or "").isdigit() else -1
+            runs = self.sst_runs[idx] if 0 <= idx < len(self.sst_runs) else []
+            return [(t, c) for t, c in runs if c and t]
+        if cell_el.get("t") == "inlineStr":
+            is_el = cell_el.find(q("is"))
+            for r in is_el.findall(q("r")) if is_el is not None else []:
+                runs.append(self._run_color(r))
+        return [(t, c) for t, c in runs if c and t]
+
+    def _run_color(self, r):
+        color = r.find(f"{q('rPr')}/{q('color')}")
+        return ("".join(t.text or "" for t in r.findall(q("t"))),
+                self.color_token(color) if color is not None else None)
 
     # -------------------------------------------------------------- セル
     @staticmethod

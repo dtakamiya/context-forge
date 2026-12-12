@@ -340,7 +340,7 @@ def test_docx_numbering_restart_override_and_shared_counter():
 def test_docx_numbering_bullets_keep_dash_and_glyph_in_src():
     md = _num_md()
     assert 'bullet="\\uf06c" numId=4 ilvl=0 @L1 -->\n- 備品は丁寧に扱う' in md
-    assert 'bullet="\\u30fb" numId=4 ilvl=1 @L1 -->\n- 破損時は総務へ連絡する' in md
+    assert 'bullet="\\u30fb" numId=4 ilvl=1 @L1 -->\n  - 破損時は総務へ連絡する' in md
 
 
 def test_docx_numbering_unsupported_format_is_noted_and_counted():
@@ -1664,6 +1664,302 @@ def test_pdf_broken_existing_media_is_rewritten():
         img.write_bytes(b"broken")
         pdf_md.convert_with_stats(SAMPLE / "loan-guide.pdf", media)
         assert img.read_bytes() == good   # ハッシュ名で存在しても中身が違えば書き直す
+
+# ---------------------------------------------------------------- B: 状態の印と埋め込み展開（2026-12-12）
+def test_docx_hidden_white_field_nested_are_marked_and_verified():
+    import zipfile
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        with zipfile.ZipFile(SAMPLE / "numbering.docx") as z:
+            xml = z.read("word/document.xml").decode()
+        add = ('<w:p><w:r><w:t>通常文</w:t></w:r>'
+               '<w:r><w:rPr><w:vanish/></w:rPr><w:t>旧案は廃止</w:t></w:r>'
+               '<w:r><w:rPr><w:color w:val="FFFFFF"/></w:rPr><w:t>白い注記</w:t></w:r></w:p>'
+               '<w:p><w:r><w:t>図</w:t></w:r>'
+               '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+               '<w:r><w:instrText xml:space="preserve"> SEQ 図 \\* ARABIC </w:instrText></w:r>'
+               '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>7</w:t></w:r>'
+               '<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>'
+               '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>外側</w:t></w:r></w:p>'
+               '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>内側甲</w:t></w:r></w:p></w:tc>'
+               '<w:tc><w:p><w:r><w:t>内側乙</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'
+               '</w:tc></w:tr></w:tbl>')
+        src = _rezip(SAMPLE / "numbering.docx", d / "s.docx",
+                     replace={"word/document.xml": xml.replace("</w:body>", add + "</w:body>")})
+        md, stats = docx_md.convert_with_stats(src)
+        assert "隠し文字: 次の段落中の「旧案は廃止」" in md and "生きている要件として読まない" in md
+        assert "白文字: 次の段落中の「白い注記」" in md
+        assert "命令=「SEQ 図 \\* ARABIC」 結果=「7」" in md and "再計算・更新はしていない" in md
+        assert "入れ子表:" in md and "行・列の対応はこのMDでは失われている" in md and "内側甲" in md
+        assert (stats.hidden_runs, stats.white_runs, stats.nested_tables) == (1, 1, 1)
+        from forge import loss
+        rep = loss.report(src, stats)
+        assert rep["nested_tables"]["count"] == 1 and rep["denominators"]["paragraphs"] > 0
+        (d / "s.docx.md").write_text(md, encoding="utf-8")
+        r = vf.check_one(src, d / "s.docx.md")
+        assert r["missing"] == 0 and r["residue_chars"] == 0 and r["state_missing"] == 0, r
+        stripped = "\n".join(l for l in md.split("\n") if "隠し文字:" not in l)
+        (d / "s.docx.md").write_text(stripped, encoding="utf-8")
+        assert vf.check_one(src, d / "s.docx.md")["state_missing"] > 0   # 無印化は検証で落ちる
+
+
+def test_xlsx_font_colors_rich_white_and_formula_cache():
+    import zipfile
+    from openpyxl import Workbook
+    from openpyxl.cell.rich_text import CellRichText, TextBlock
+    from openpyxl.cell.text import InlineFont
+    from openpyxl.styles import Font
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        wb = Workbook(); ws = wb.active
+        ws["A1"], ws["B1"], ws["C1"] = "赤字は要確認", "白い値", "=1+2"
+        ws["A1"].font = Font(color="FFFF0000")
+        ws["B1"].font = Font(color="FFFFFFFF")
+        ws["A2"] = CellRichText("前", TextBlock(InlineFont(color="FF0000FF"), "青い部分"), "後")
+        wb.save(d / "x.xlsx")
+        with zipfile.ZipFile(d / "x.xlsx") as z:
+            name = [n for n in z.namelist() if n.startswith("xl/worksheets/sheet")][0]
+            xml = z.read(name).decode()
+        xml = re.sub(r"(<f>1\+2</f>)", r"\1<v>3</v>", xml)
+        src = _rezip(d / "x.xlsx", d / "y.xlsx", replace={name: xml})
+        md = xlsx_md.convert(src)
+        assert "文字色FF0000" in md and "文字色FFFFFF（白文字" in md
+        assert "部分文字色 A2: 「青い部分」=文字色0000FF" in md
+        assert "保存された計算結果のキャッシュ（再計算していない）" in md
+        (d / "y.xlsx.md").write_text(md, encoding="utf-8")
+        r = vf.check_one(src, d / "y.xlsx.md")
+        assert r["missing"] == 0 and r["state_missing"] == 0, r
+        (d / "y.xlsx.md").write_text(md.replace("文字色FF0000", "文字色"), encoding="utf-8")
+        assert vf.check_one(src, d / "y.xlsx.md")["state_missing"] == 1
+
+
+def _book_bytes(d, name, value, inner=None):
+    from openpyxl import Workbook
+    wb = Workbook(); wb.active["A1"] = value; wb.save(d / name)
+    if inner is not None:
+        return _rezip(d / name, d / ("n" + name),
+                      {"xl/embeddings/inner.xlsx": inner}).read_bytes()
+    return (d / name).read_bytes()
+
+
+def test_embedded_xlsx_expanded_verified_and_limits():
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        book = _book_bytes(d, "b.xlsx", "閾値表の値")
+        src = _rezip(SAMPLE / "flow-deck.pptx", d / "e.pptx",
+                     {"ppt/embeddings/Microsoft_Excel_Sheet1.xlsx": book,
+                      "ppt/embeddings/oleObject1.bin": b"fake-cfb"})
+        md = pptx_md.convert(src)
+        assert "閾値表の値" in md and "<!-- embedded-xlsx " in md and "元資料の本文ではない" in md
+        (d / "e.pptx.md").write_text(md, encoding="utf-8")
+        r = vf.check_one(src, d / "e.pptx.md")
+        assert r["missing"] == 0 and r["residue_chars"] == 0 and r["embedded_workbooks"] == 1, r
+        (d / "e.pptx.md").write_text(md.replace("閾値表の値", "別の値"), encoding="utf-8")
+        assert vf.check_one(src, d / "e.pptx.md")["missing"] > 0      # 内側も照合する
+        # 深さ上限: 4段目のブックは展開せず理由を書く
+        data = _book_bytes(d, "l4.xlsx", "四段目")
+        for i in (3, 2, 1):
+            data = _book_bytes(d, f"l{i}.xlsx", f"{i}段目", inner=data)
+        src2 = _rezip(SAMPLE / "flow-deck.pptx", d / "deep.pptx", {"ppt/embeddings/a.xlsx": data})
+        md2 = pptx_md.convert(src2)
+        assert "3段目" in md2 and "四段目" not in md2 and "深さ上限 3 段" in md2
+        (d / "deep.pptx.md").write_text(md2, encoding="utf-8")
+        assert vf.check_one(src2, d / "deep.pptx.md")["missing"] == 0
+        from forge import embedded
+        assert (embedded.MAX_EMBED_DEPTH, embedded.MAX_EMBED_PART_BYTES,
+                embedded.MAX_EMBED_UNCOMPRESSED, embedded.MAX_EMBED_ENTRIES) == \
+               (vf.MAX_EMBED_DEPTH, vf.MAX_EMBED_PART_BYTES,
+                vf.MAX_EMBED_UNCOMPRESSED, vf.MAX_EMBED_ENTRIES)
+
+
+def test_pptx_master_text_comments_field_and_unlinked_images():
+    import zipfile
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        with zipfile.ZipFile(SAMPLE / "flow-deck.pptx") as z:
+            master = z.read("ppt/slideMasters/slideMaster1.xml").decode()
+            slide = z.read("ppt/slides/slide1.xml").decode()
+        sp = ('<p:sp><p:nvSpPr><p:cNvPr id="900" name="固定"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>'
+              '<p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>社外秘の固定文言</a:t>'
+              '</a:r></a:p></p:txBody></p:sp>')
+        master = master.replace("</p:spTree>", sp + "</p:spTree>")
+        slide = slide.replace("</a:p>", '<a:fld id="{x}" type="slidenum"><a:t>1</a:t></a:fld></a:p>', 1)
+        cm = ('<p:cmLst xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'
+              '<p:cm authorId="0" idx="1"/></p:cmLst>')
+        src = _rezip(SAMPLE / "flow-deck.pptx", d / "m.pptx", {"ppt/comments/comment1.xml": cm},
+                     {"ppt/slideMasters/slideMaster1.xml": master, "ppt/slides/slide1.xml": slide})
+        md, stats = pptx_md.convert_with_stats(src)
+        assert "社外秘の固定文言" in md and "スライドマスタ・レイアウトの文字" in md
+        assert "pptx コメント 1件" in md and "a:fld type=slidenum" in md
+        from forge import loss
+        rep = loss.report(src, stats)
+        assert rep["comments"]["count"] == 1 and rep["master_layout_text_shapes"]["output"] >= 1
+        (d / "m.pptx.md").write_text(md, encoding="utf-8")
+        r = vf.check_one(src, d / "m.pptx.md")
+        assert r["missing"] == 0 and r["state_missing"] == 0, r
+        # 枚数不一致: 生成ファイルがあるのに「未生成」と書かない
+        fake = [d / f"m-{i}.png" for i in range(1, 4)]
+        for q in fake:
+            q.write_bytes(b"png")
+        (d / "m.pdf").write_bytes(b"pdf")
+        orig = pptx_md.render_images
+        pptx_md.render_images = lambda pptx, outdir: (fake, "")
+        try:
+            md2 = pptx_md.convert(src, d)
+        finally:
+            pptx_md.render_images = orig
+        assert "対応付けていない" in md2 and "m-1.png" in md2 and "スライド画像: 未生成" not in md2
+
+
+def test_front_matter_full_hash_rel_docprops_and_hash_check():
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        core = ('<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"'
+                ' xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>架空要件</dc:title>'
+                '<cp:revision>9</cp:revision></cp:coreProperties>')
+        src = _rezip(SAMPLE / "numbering.docx", d / "numbering.docx", {"docProps/core.xml": core})
+        md = docx_md.convert(src, "業務/numbering.docx")
+        assert "文書プロパティ（docProps" in md and "title=架空要件" in md and "revision=9" in md
+        assert "source: 業務/numbering.docx" in md
+        assert re.search(r"sha256: [0-9a-f]{64} -->", md)
+        (d / "n.docx.md").write_text(md, encoding="utf-8")
+        assert vf.check_one(src, d / "n.docx.md")["source_hash_ok"]
+        (d / "n.docx.md").write_text(re.sub(r"sha256: [0-9a-f]{64}", "sha256: " + "0" * 64, md),
+                                     encoding="utf-8")
+        assert not vf.check_one(src, d / "n.docx.md")["source_hash_ok"]
+
+
+def test_xlsx_long_red_cell_and_rich_color_state_verified():
+    """2026-12-12 独立検証: 600字超の赤字セルが変換直後でも欠け、部分文字色の削除は通った。"""
+    from openpyxl import Workbook
+    from openpyxl.cell.rich_text import CellRichText, TextBlock
+    from openpyxl.cell.text import InlineFont
+    from openpyxl.styles import Font
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        wb = Workbook(); ws = wb.active
+        ws["A1"] = "長" * 700; ws["A1"].font = Font(color="FFFF0000"); ws["B1"] = "隣のセル"
+        ws["A2"] = CellRichText("前", TextBlock(InlineFont(color="FF0000FF"), "青部"), "後")
+        ws["B3"].font = Font(color="FFFF0000")   # 値なしの色つきセル
+        wb.save(d / "x.xlsx")
+        md = xlsx_md.convert(d / "x.xlsx")
+        (d / "x.xlsx.md").write_text(md, encoding="utf-8")
+        r = vf.check_one(d / "x.xlsx", d / "x.xlsx.md")
+        assert r["missing"] == 0 and r["state_missing"] == 0 and r["state_checks"] == 2, r
+        stripped = "\n".join(l for l in md.split("\n") if "部分文字色 A2" not in l)
+        (d / "x.xlsx.md").write_text(stripped, encoding="utf-8")
+        assert vf.check_one(d / "x.xlsx", d / "x.xlsx.md")["state_missing"] == 1
+        from forge import loss
+        fc = loss.xlsx(d / "x.xlsx")["font_colors"]
+        assert fc["output"] == 1 and fc["empty_colored_cells"] == 1 and fc["rich_runs"] == 1
+
+
+def test_docx_nested_tables_in_header_and_comment():
+    """付随パーツ・コメントは段落だけ出すため、入れ子表が注記も計数も無く黙っていた。"""
+    import zipfile
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        def nested(outer, inner):
+            return ('<w:tbl><w:tr><w:tc><w:p><w:r><w:t>' + outer + '</w:t></w:r></w:p>'
+                    '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>' + inner + '</w:t></w:r></w:p>'
+                    '</w:tc></w:tr></w:tbl></w:tc></w:tr></w:tbl>')
+        hdr = ('<?xml version="1.0"?><w:hdr '
+               'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+               + nested("外側ヘッダ", "内側ヘッダ甲") + '</w:hdr>')
+        with zipfile.ZipFile(SAMPLE / "numbering.docx") as z:
+            cm = z.read("word/comments.xml").decode()
+        cm = cm.replace("</w:comments>",
+                        '<w:comment w:id="99" w:author="架空">' + nested("外側コメント", "内側コメント甲")
+                        + '</w:comment></w:comments>')
+        src = _rezip(SAMPLE / "numbering.docx", d / "h.docx", {"word/header9.xml": hdr},
+                     {"word/comments.xml": cm})
+        md, stats = docx_md.convert_with_stats(src)
+        assert md.count("> 【変換器】入れ子表:") == 2 and stats.nested_tables == 2
+        assert "内側ヘッダ甲" in md and "内側コメント甲" in md
+        from forge import loss
+        assert loss.report(src, stats)["nested_tables"]["count"] == 2
+        (d / "h.docx.md").write_text(md, encoding="utf-8")
+        r = vf.check_one(src, d / "h.docx.md")
+        assert r["missing"] == 0 and r["state_missing"] == 0, r
+
+
+def test_broken_embedded_book_note_required_and_loss_parts():
+    """zip＋xl/workbook.xml はあるが変換できないブック: 欠落でなく未展開注記を要求し、
+    喪失でも展開済みに数えない。孤児ブックもパーツ単位で現れる。"""
+    import io
+    import zipfile
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("xl/workbook.xml", "<workbook/>")
+        src = _rezip(SAMPLE / "flow-deck.pptx", d / "b.pptx",
+                     {"ppt/embeddings/bad.xlsx": buf.getvalue(),
+                      "ppt/embeddings/orphan.xlsx": _book_bytes(d, "o.xlsx", "孤児ブックの値")})
+        md, stats = pptx_md.convert_with_stats(src)
+        assert "未展開: ppt/embeddings/bad.xlsx" in md and "孤児ブックの値" in md
+        (d / "b.pptx.md").write_text(md, encoding="utf-8")
+        r = vf.check_one(src, d / "b.pptx.md")
+        assert r["missing"] == 0 and r["embedded_workbooks"] == 1, r
+        stripped = "\n".join(l for l in md.split("\n") if "未展開: ppt/embeddings/bad.xlsx" not in l)
+        (d / "b.pptx.md").write_text(stripped, encoding="utf-8")
+        assert vf.check_one(src, d / "b.pptx.md")["missing"] == 1   # 黙って落とすのは通さない
+        from forge import loss
+        parts = loss.report(src, stats)["embedded_workbook_parts"]
+        assert (parts["count"], parts["output"], parts["total"]) == (1, 1, 2), parts
+
+
+def test_ole_size_limit_checked_before_reading():
+    """上限超過の OLE は目次で止める（ハッシュのために全体を読んでから判定しない）。"""
+    from types import SimpleNamespace
+    from forge import embedded
+
+    class FakeZip:
+        filename = "fake.pptx"
+        def namelist(self):
+            return ["ppt/embeddings/big.bin"]
+        def getinfo(self, part):
+            return SimpleNamespace(file_size=embedded.MAX_EMBED_PART_BYTES + 1)
+        def read(self, part):
+            raise AssertionError("上限超過パーツを読んだ")
+
+    lines = embedded.ole_lines(FakeZip(), "Excel.Sheet", "ppt/embeddings/big.bin")
+    assert any("読み込まず、sha256 未計算" in l for l in lines)
+    assert any("未展開: ppt/embeddings/big.bin" in l for l in lines)
+
+
+def test_pptx_master_table_connector_and_slide_connector_text():
+    """マスタの表・コネクタ文字が黙って落ち、スライドのコネクタ上のラベルも落ちていた。"""
+    import zipfile
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        def cxn(sid, text):
+            return ('<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="' + str(sid) + '" name="線"/>'
+                    '<p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr>'
+                    '<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="0"/></a:xfrm></p:spPr>'
+                    '<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>' + text
+                    + '</a:t></a:r></a:p></p:txBody></p:cxnSp>')
+        gf = ('<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="901" name="表"/>'
+              '<p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm/>'
+              '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table">'
+              '<a:tbl><a:tr><a:tc><a:txBody><a:bodyPr/><a:lstStyle/>'
+              '<a:p><a:r><a:t>マスタ表の文言</a:t></a:r></a:p></a:txBody></a:tc></a:tr></a:tbl>'
+              '</a:graphicData></a:graphic></p:graphicFrame>')
+        with zipfile.ZipFile(SAMPLE / "flow-deck.pptx") as z:
+            master = z.read("ppt/slideMasters/slideMaster1.xml").decode()
+            slide = z.read("ppt/slides/slide1.xml").decode()
+        src = _rezip(SAMPLE / "flow-deck.pptx", d / "mt.pptx", replace={
+            "ppt/slideMasters/slideMaster1.xml":
+                master.replace("</p:spTree>", gf + cxn(902, "マスタ線の文言") + "</p:spTree>"),
+            "ppt/slides/slide1.xml":
+                slide.replace("</p:spTree>", cxn(903, "線上のラベル") + "</p:spTree>")})
+        md, stats = pptx_md.convert_with_stats(src)
+        assert "マスタ表の文言" in md and "マスタ線の文言" in md and "線上のラベル" in md
+        (d / "mt.pptx.md").write_text(md, encoding="utf-8")
+        r = vf.check_one(src, d / "mt.pptx.md")
+        assert r["missing"] == 0 and r["residue_chars"] == 0, r
+        from forge import loss
+        assert loss.report(src, stats)["master_layout_text_shapes"]["output"] == 2
 
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]

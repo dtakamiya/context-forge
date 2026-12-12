@@ -2,7 +2,10 @@
   "flow-deck.pptx": {
     "images": {
       "count": 3,
-      "method": "スライド上の p:pic の数（画像内の文字は出力されない）"
+      "method": "スライド XML 上の p:pic の数（mc:Fallback 除く。画像内の文字は出力されない）。image_transcripts.pictures は図形配置として歩いた数で、差（difference_from_picture_placements）は通常 OLE のプレビュー画像（ole_preview_pictures）など配置として出ない p:pic",
+      "ole_preview_pictures": 0,
+      "picture_placements": 3,
+      "difference_from_picture_placements": 0
     },
     "media_files": {
       "count": 2,
@@ -29,7 +32,9 @@
     },
     "chart_embedded_workbooks": {
       "count": 0,
-      "method": "グラフの externalData（埋め込みブック）の数。中身は未転記（グラフXMLのキャッシュは出力。キャッシュと食い違う可能性は判定しない）"
+      "method": "未展開のグラフ externalData（埋め込みブック）。output は xlsx として展開した数（キャッシュも別に出力し、食い違いは直さない）。未展開は参照切れ・xlsx でない・上限超過・変換失敗で、理由はMDに書く",
+      "output": 0,
+      "total": 0
     },
     "smartart": {
       "count": 0,
@@ -37,9 +42,18 @@
       "output": 0,
       "references": 0
     },
+    "embedded_workbook_parts": {
+      "count": 0,
+      "method": "未展開の埋め込みブック・パーツ（上限超過・変換失敗。上限超過は中身未確認の候補を含む）。OLE/グラフの項目が参照数なのに対し、こちらはパッケージ内のパーツ数で、参照から辿れない孤児やマスタ/コメント内参照だけのブックもここに現れる（同じパーツへの複数参照は1つ）。output は展開できるパーツ数、理由はMD",
+      "output": 0,
+      "total": 0,
+      "parts": []
+    },
     "ole_objects": {
       "count": 0,
-      "method": "p:oleObj の数"
+      "method": "p:oleObj の数。count は未展開（任意 OLE・参照切れ・上限超過・変換失敗。理由はMD）、output は埋め込み xlsx として展開した数",
+      "output": 0,
+      "total": 0
     },
     "video_audio": {
       "count": 0,
@@ -47,11 +61,24 @@
     },
     "master_layout_ole_objects": {
       "count": 0,
-      "method": "スライドマスタ/レイアウト上の p:oleObj（mc:Fallback 除く）。スライド上の OLE とは別で、MDには出ない"
+      "method": "スライドマスタ/レイアウト上の p:oleObj（mc:Fallback 除く）。スライド上の OLE とは別に数える。配置・progId 等の事実はMDに出さないが、埋め込み xlsx のブック自体は参照から辿れないブックとして末尾に展開されうる（embedded_workbook_parts）。任意 OLE の中身は未転記"
     },
     "master_layout_text_shapes": {
       "count": 0,
-      "method": "スライドマスタ/レイアウト上の、プレースホルダでない文字入り図形の数（描画には出るがMDには出ない）"
+      "method": "未出力のマスタ/レイアウト文字。output はプレースホルダでない文字入りの図形・コネクタ・表の数で、文字をパーツごとに末尾へ出力済み（どのスライドに描画されるかは言わない）",
+      "output": 0
+    },
+    "comments": {
+      "count": 0,
+      "method": "ppt/comments/ のコメント数（件数だけMDに記録し、本文・作者・アンカーは未転記）"
+    },
+    "denominators": {
+      "count": 0,
+      "method": "分母（喪失ではない）: スライド・マスタ/レイアウト・メディア・図形の総数",
+      "slides": 6,
+      "masters_layouts": 12,
+      "media_files": 2,
+      "shapes": 65
     },
     "connector_open_endpoints": {
       "count": 4,
@@ -219,13 +246,22 @@
     },
     "chart_embedded_workbooks": {
       "count": 0,
-      "method": "グラフの externalData（埋め込みブック）の数。中身は未転記（グラフXMLのキャッシュは出力。キャッシュと食い違う可能性は判定しない）"
+      "method": "未展開のグラフ externalData（埋め込みブック）。output は xlsx として展開した数（キャッシュも別に出力し、食い違いは直さない）。未展開は参照切れ・xlsx でない・上限超過・変換失敗で、理由はMDに書く",
+      "output": 0,
+      "total": 0
     },
     "smartart": {
       "count": 0,
       "method": "未出力の SmartArt 参照（データパーツが無い分）。output はデータパーツ数で、図形テキストと接続 id 関係を出力済み。描画パーツは同じ文字のコピーのため本文未出力、レイアウトの意味は解釈していない",
       "output": 0,
       "references": 0
+    },
+    "embedded_workbook_parts": {
+      "count": 0,
+      "method": "未展開の埋め込みブック・パーツ（上限超過・変換失敗。上限超過は中身未確認の候補を含む）。OLE/グラフの項目が参照数なのに対し、こちらはパッケージ内のパーツ数で、参照から辿れない孤児やマスタ/コメント内参照だけのブックもここに現れる（同じパーツへの複数参照は1つ）。output は展開できるパーツ数、理由はMD",
+      "output": 0,
+      "total": 0,
+      "parts": []
     },
     "drawing_text_shapes": {
       "count": 0,
@@ -234,7 +270,29 @@
     },
     "ole_objects": {
       "count": 0,
-      "method": "シートの oleObject の数（progId・パーツはMDに記録、中身は未転記）"
+      "method": "シートの oleObject の数（progId・パーツはMDに記録）。count は未展開（任意 OLE・参照切れ・上限超過・変換失敗。理由はMD）、output は埋め込み xlsx として展開した数",
+      "output": 0,
+      "total": 0
+    },
+    "font_colors": {
+      "count": 0,
+      "method": "未出力の文字色。output は既定書式と違う文字色をタグに書いた、値・数式のある明示セル数、rich_runs は部分文字色の run 数、white はうち白文字セル数。empty_colored_cells は値なしの色つきセル（コメントだけのセルはタグが出るがこちらに含む）。行・列の既定書式だけのセル（c 要素なし）は数えていない",
+      "output": 0,
+      "rich_runs": 0,
+      "white": 0,
+      "empty_colored_cells": 0
+    },
+    "other_text_formatting": {
+      "count": 0,
+      "method": "太字・斜体・取り消し線・下線のいずれかがある明示セル数（文字色以外はMDに出していない。フォント名・大きさも出していないが数えていない）"
+    },
+    "denominators": {
+      "count": 0,
+      "method": "分母（喪失ではない）: シート・明示セル・描画パーツ・メディアの総数",
+      "sheets": 2,
+      "explicit_cells": 37,
+      "drawings": 0,
+      "media_files": 0
     },
     "hyperlinks": {
       "count": 0,
@@ -304,7 +362,9 @@
     },
     "chart_embedded_workbooks": {
       "count": 0,
-      "method": "グラフの externalData（埋め込みブック）の数。中身は未転記（グラフXMLのキャッシュは出力。キャッシュと食い違う可能性は判定しない）"
+      "method": "未展開のグラフ externalData（埋め込みブック）。output は xlsx として展開した数（キャッシュも別に出力し、食い違いは直さない）。未展開は参照切れ・xlsx でない・上限超過・変換失敗で、理由はMDに書く",
+      "output": 0,
+      "total": 0
     },
     "smartart": {
       "count": 0,
@@ -312,9 +372,18 @@
       "output": 0,
       "references": 0
     },
+    "embedded_workbook_parts": {
+      "count": 0,
+      "method": "未展開の埋め込みブック・パーツ（上限超過・変換失敗。上限超過は中身未確認の候補を含む）。OLE/グラフの項目が参照数なのに対し、こちらはパッケージ内のパーツ数で、参照から辿れない孤児やマスタ/コメント内参照だけのブックもここに現れる（同じパーツへの複数参照は1つ）。output は展開できるパーツ数、理由はMD",
+      "output": 0,
+      "total": 0,
+      "parts": []
+    },
     "ole_objects": {
       "count": 0,
-      "method": "o:OLEObject の数"
+      "method": "o:OLEObject の数。count は未展開（任意 OLE・参照切れ・上限超過・変換失敗。理由はMD）、output は埋め込み xlsx として展開した数",
+      "output": 0,
+      "total": 0
     },
     "video": {
       "count": 0,
@@ -333,6 +402,29 @@
       "by_type": {
         "SEQ": 1
       }
+    },
+    "hidden_white_text": {
+      "count": 0,
+      "method": "無印のまま本文化した隠し・白文字。output は変換器行で名指しした隠し文字（w:vanish/w:webHidden）の run 数、white は白文字（w:color=FFFFFF の直接書式）。スタイル継承・テーマ色・背景との組合せで見えない文字は未判定（数えていない）",
+      "output": 0,
+      "white": 0
+    },
+    "fields": {
+      "count": 0,
+      "method": "出所不明のまま本文化したフィールド結果。output は命令と保存された結果を変換器行に書いたフィールド数（結果は写しで再計算していない）",
+      "output": 2
+    },
+    "nested_tables": {
+      "count": 0,
+      "method": "入れ子表の数（本文・付随パーツ・コメント・テキストボックス）。文字は外側セルまたは段落の並びに保持するが、行・列の対応は平文化で失われている（存在・場所・行列数はMDに注記）"
+    },
+    "denominators": {
+      "count": 0,
+      "method": "分母（喪失ではない）: 走査したパーツ・段落・表・メディアの総数。各項目の count はこの母数に対する未出力・未展開の数",
+      "story_parts": 2,
+      "paragraphs": 31,
+      "tables": 1,
+      "media_files": 0
     },
     "unanchored_comments": {
       "count": 1,
@@ -365,7 +457,9 @@
     },
     "chart_embedded_workbooks": {
       "count": 0,
-      "method": "グラフの externalData（埋め込みブック）の数。中身は未転記（グラフXMLのキャッシュは出力。キャッシュと食い違う可能性は判定しない）"
+      "method": "未展開のグラフ externalData（埋め込みブック）。output は xlsx として展開した数（キャッシュも別に出力し、食い違いは直さない）。未展開は参照切れ・xlsx でない・上限超過・変換失敗で、理由はMDに書く",
+      "output": 0,
+      "total": 0
     },
     "smartart": {
       "count": 0,
@@ -373,9 +467,18 @@
       "output": 0,
       "references": 0
     },
+    "embedded_workbook_parts": {
+      "count": 0,
+      "method": "未展開の埋め込みブック・パーツ（上限超過・変換失敗。上限超過は中身未確認の候補を含む）。OLE/グラフの項目が参照数なのに対し、こちらはパッケージ内のパーツ数で、参照から辿れない孤児やマスタ/コメント内参照だけのブックもここに現れる（同じパーツへの複数参照は1つ）。output は展開できるパーツ数、理由はMD",
+      "output": 0,
+      "total": 0,
+      "parts": []
+    },
     "ole_objects": {
       "count": 0,
-      "method": "o:OLEObject の数"
+      "method": "o:OLEObject の数。count は未展開（任意 OLE・参照切れ・上限超過・変換失敗。理由はMD）、output は埋め込み xlsx として展開した数",
+      "output": 0,
+      "total": 0
     },
     "video": {
       "count": 0,
@@ -390,6 +493,29 @@
       "count": 0,
       "method": "結果テキストの無いフィールド（fldChar begin〜end で separate 後に文字が無いもの、文字の無い fldSimple）。命令の種類別内訳あり",
       "by_type": {}
+    },
+    "hidden_white_text": {
+      "count": 0,
+      "method": "無印のまま本文化した隠し・白文字。output は変換器行で名指しした隠し文字（w:vanish/w:webHidden）の run 数、white は白文字（w:color=FFFFFF の直接書式）。スタイル継承・テーマ色・背景との組合せで見えない文字は未判定（数えていない）",
+      "output": 0,
+      "white": 0
+    },
+    "fields": {
+      "count": 0,
+      "method": "出所不明のまま本文化したフィールド結果。output は命令と保存された結果を変換器行に書いたフィールド数（結果は写しで再計算していない）",
+      "output": 0
+    },
+    "nested_tables": {
+      "count": 0,
+      "method": "入れ子表の数（本文・付随パーツ・コメント・テキストボックス）。文字は外側セルまたは段落の並びに保持するが、行・列の対応は平文化で失われている（存在・場所・行列数はMDに注記）"
+    },
+    "denominators": {
+      "count": 0,
+      "method": "分母（喪失ではない）: 走査したパーツ・段落・表・メディアの総数。各項目の count はこの母数に対する未出力・未展開の数",
+      "story_parts": 3,
+      "paragraphs": 206,
+      "tables": 6,
+      "media_files": 0
     },
     "unanchored_comments": {
       "count": 0,
@@ -415,13 +541,22 @@
     },
     "chart_embedded_workbooks": {
       "count": 0,
-      "method": "グラフの externalData（埋め込みブック）の数。中身は未転記（グラフXMLのキャッシュは出力。キャッシュと食い違う可能性は判定しない）"
+      "method": "未展開のグラフ externalData（埋め込みブック）。output は xlsx として展開した数（キャッシュも別に出力し、食い違いは直さない）。未展開は参照切れ・xlsx でない・上限超過・変換失敗で、理由はMDに書く",
+      "output": 0,
+      "total": 0
     },
     "smartart": {
       "count": 0,
       "method": "未出力の SmartArt 参照（データパーツが無い分）。output はデータパーツ数で、図形テキストと接続 id 関係を出力済み。描画パーツは同じ文字のコピーのため本文未出力、レイアウトの意味は解釈していない",
       "output": 0,
       "references": 0
+    },
+    "embedded_workbook_parts": {
+      "count": 0,
+      "method": "未展開の埋め込みブック・パーツ（上限超過・変換失敗。上限超過は中身未確認の候補を含む）。OLE/グラフの項目が参照数なのに対し、こちらはパッケージ内のパーツ数で、参照から辿れない孤児やマスタ/コメント内参照だけのブックもここに現れる（同じパーツへの複数参照は1つ）。output は展開できるパーツ数、理由はMD",
+      "output": 0,
+      "total": 0,
+      "parts": []
     },
     "drawing_text_shapes": {
       "count": 0,
@@ -430,7 +565,29 @@
     },
     "ole_objects": {
       "count": 0,
-      "method": "シートの oleObject の数（progId・パーツはMDに記録、中身は未転記）"
+      "method": "シートの oleObject の数（progId・パーツはMDに記録）。count は未展開（任意 OLE・参照切れ・上限超過・変換失敗。理由はMD）、output は埋め込み xlsx として展開した数",
+      "output": 0,
+      "total": 0
+    },
+    "font_colors": {
+      "count": 0,
+      "method": "未出力の文字色。output は既定書式と違う文字色をタグに書いた、値・数式のある明示セル数、rich_runs は部分文字色の run 数、white はうち白文字セル数。empty_colored_cells は値なしの色つきセル（コメントだけのセルはタグが出るがこちらに含む）。行・列の既定書式だけのセル（c 要素なし）は数えていない",
+      "output": 26,
+      "rich_runs": 0,
+      "white": 23,
+      "empty_colored_cells": 8
+    },
+    "other_text_formatting": {
+      "count": 40,
+      "method": "太字・斜体・取り消し線・下線のいずれかがある明示セル数（文字色以外はMDに出していない。フォント名・大きさも出していないが数えていない）"
+    },
+    "denominators": {
+      "count": 0,
+      "method": "分母（喪失ではない）: シート・明示セル・描画パーツ・メディアの総数",
+      "sheets": 4,
+      "explicit_cells": 428,
+      "drawings": 0,
+      "media_files": 0
     },
     "hyperlinks": {
       "count": 0,

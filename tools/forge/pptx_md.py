@@ -11,12 +11,15 @@
 """
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import zipfile
 from pathlib import Path
 
 from dataclasses import dataclass, field
+
+from lxml import etree
 
 from . import embedded
 from . import pptx_geom as g
@@ -191,6 +194,12 @@ def _rotation_facts(s) -> list:
     return f
 
 
+def _field_notes(s) -> list:
+    return [note(f"フィールド: id={s.id} a:fld type={t or '指定なし'} 結果=「{v}」"
+                 "（スライド番号・日付等のフィールド。結果はファイルに保存された写しで、"
+                 "再計算・更新はしていない。手打ちの文字ではない）") for t, v in s.fields]
+
+
 def _shape_block(s, slide, fname, lane, ctx) -> list:
     out = [src(fname, f"スライド{slide.index} | 図形id={s.id} name={s.name!r} z={s.z}")]
     facts = _facts(s, lane, slide, None) + _rotation_facts(s)
@@ -199,6 +208,8 @@ def _shape_block(s, slide, fname, lane, ctx) -> list:
         out.append(note(edge_text(s, ctx.byid) + "; " + "; ".join(facts)))
         ctx.stats.open_ends += ends
         out += [note("端点の候補: " + g.endpoint_text(e)) for e in ends]
+        out += _field_notes(s)
+        out += [t for t in s.paragraphs if t.strip()]   # コネクタ上のラベル文字を落とさない
         return out + [""]
     if s.kind == "sp" and m.is_arrow_geom(s.prst):
         facts.insert(0, f"矢印の図形({s.prst})。コネクタではなく、接続情報は無い")
@@ -225,6 +236,7 @@ def _shape_block(s, slide, fname, lane, ctx) -> list:
     else:
         facts.insert(0, f"文字なし図形({s.prst})")
     out.append(note(f"id={s.id}: " + "; ".join(facts)))
+    out += _field_notes(s)
     if s.kind == "sp" and ends:
         out += [note("端点の候補: " + g.endpoint_text(e)) for e in ends]
     for t in _overlaps(s, slide, ctx.lane_ids):
@@ -284,34 +296,54 @@ class _Ctx:
     embedded_done: set = field(default_factory=set)
 
 
-def convert(path: Path, image_dir: Path = None, media_dir: Path = None) -> str:
-    return convert_with_stats(path, image_dir, media_dir)[0]
+def convert(path: Path, image_dir: Path = None, media_dir: Path = None, rel: str = None) -> str:
+    return convert_with_stats(path, image_dir, media_dir, rel)[0]
 
 
-def convert_with_stats(path: Path, image_dir: Path = None, media_dir: Path = None):
+def convert_with_stats(path: Path, image_dir: Path = None, media_dir: Path = None, rel: str = None):
     """media_dir を渡すと p:pic のメディアを抽出し、MD からは media_dir の名前を前置した相対パスで参照する
     （MD は media_dir の親ディレクトリに置かれる前提）。"""
+    embedded.begin_top()
     slides = m.load(path)
     stats = PptxStats(slides=len(slides))
     stats.media = media.collect(path, slides, media_dir, _rel_prefix(media_dir))
-    out = front_matter(path, "pptx")
+    out = front_matter(path, "pptx", rel)
     out.append(note("読み順は図形の位置からの近似（方式は DESIGN.md / pptx_md.py 冒頭）。矢印の接続関係は接続情報(stCxn/endCxn)による事実。"
-                    "スライドマスタ・レイアウト上の固定文言は対象外。"))
-    imgs, why = (None, "画像化は指定されていない")
+                    "スライドマスタ・レイアウト上の固定文言は末尾にパーツごとに置く（どのスライドに描画されるかは言わない）。"))
+    imgs, why, unlinked = None, "画像化は指定されていない", []
     if image_dir is not None:
         imgs, why = render_images(path, image_dir)
         if imgs is not None and len(imgs) != len(slides):
             # 非表示スライド等でPDFのページ数と食い違うと、スライドとの対応がずれる。対応付けない。
-            imgs, why = None, f"生成枚数{len(imgs)}がスライド数{len(slides)}と食い違うため対応付けを中止（非表示スライド等）"
-    out.append(note("スライド画像: " + (f"{len(imgs)}枚を {IMG_REL_DIR}/ に生成" if imgs else f"未生成（{why}）。"
-                    "別環境で `python3 tools/forge_md.py --images` を実行すれば生成できる")))
+            # ただし生成したファイルは実在する。「未生成」と書くと実体と違う（ブラインド検証の発見）。
+            unlinked, imgs = imgs, None
+    if unlinked:
+        pdf = image_dir / (path.stem + ".pdf")
+        out.append(note(f"スライド画像: {len(unlinked)}枚を {IMG_REL_DIR}/ に生成したが、"
+                        f"スライド数{len(slides)}と食い違うため各スライドへは対応付けていない"
+                        "（非表示スライド等でPDFのページ数がずれる。ファイルは残っている: "
+                        + ", ".join(q.name for q in unlinked)
+                        + (f" と {pdf.name}" if pdf.exists() else "") + "。何ページ目が何スライドかは未確定）"))
+    else:
+        left = sorted(q.name for q in image_dir.glob(path.stem + "*")) if image_dir and image_dir.is_dir() else []
+        out.append(note("スライド画像: " + (f"{len(imgs)}枚を {IMG_REL_DIR}/ に生成" if imgs
+                        else f"未生成（{why}）。"
+                        + (f"ただし {IMG_REL_DIR}/ に同名のファイルが残っている（今回の生成ではない: "
+                           + ", ".join(left) + "）。" if left else "")
+                        + "別環境で `python3 tools/forge_md.py --images` を実行すれば生成できる")))
     out.append("")
     by = media.by_shape(stats.media)
     z, done = zipfile.ZipFile(path), set()
     for sl in slides:
         out += _slide(sl, path.name, imgs, by, stats, z, done)
     out += embedded.orphan_lines(z, "ppt/", done, path.name)
-    out += _media_section(stats.media, path.name)
+    out += _master_section(z, path.name)
+    n_cm, cm_parts = _comment_count(z)
+    if n_cm:
+        out += [struct_heading("コメント"),
+                note(f"pptx コメント {n_cm}件（パーツ: {', '.join(cm_parts)}）。"
+                     "件数だけ記録し、本文・作者・アンカーは未転記（喪失レポートに数える）"), ""]
+    out += _media_section(stats.media, path.name, z)
     return "\n".join(out).rstrip() + "\n", stats
 
 
@@ -322,8 +354,85 @@ def _rel_prefix(media_dir):
     return f"{media_dir.parent.name}/{media_dir.name}/"
 
 
-def _media_section(media_list, fname) -> list:
-    if not media_list:
+def _comment_count(z):
+    parts = sorted(n for n in z.namelist() if re.match(r"ppt/comments/.*\.xml$", n))
+    n = 0
+    for part in parts:
+        try:
+            root = etree.fromstring(z.read(part))
+        except Exception:
+            continue
+        n += sum(1 for e in root.iter() if e.tag.split("}")[-1] in ("cm", "comment"))
+    return n, parts
+
+
+def _master_section(z, fname) -> list:
+    """マスタ/レイアウト上の、プレースホルダでない図形の文字（件数だけで済ませない）。
+
+    レイアウトごとに同じ文言が繰り返されても畳まない。どのスライドに描画されるか、
+    プレースホルダの既定文言は言わない（喪失レポートの母数と同じ定義）。
+    図形（p:sp）だけでなくコネクタ（p:cxnSp）の文字と表（p:graphicFrame の a:tbl）も
+    出す。グラフ/SmartArt のフレームはパーツ単位で別に出るため、ここでは出さない。
+    """
+    parts = sorted(n for n in z.namelist()
+                   if re.match(r"ppt/(slideMasters/slideMaster|slideLayouts/slideLayout)\d+\.xml$", n))
+    blocks = []
+    for part in parts:
+        root = etree.fromstring(z.read(part))
+        for el in root.iter(m.p("sp"), m.p("cxnSp"), m.p("graphicFrame")):
+            if any(a.tag == f"{{{embedded.MC}}}Fallback" for a in el.iterancestors()):
+                continue
+            if el.find(f".//{m.p('ph')}") is not None:
+                continue
+            nv = el.find(f".//{m.p('cNvPr')}")
+            head = src(fname, f"{part} | 図形id={nv.get('id') if nv is not None else '?'}")
+            if el.tag == m.p("graphicFrame"):
+                rows, merges = m._table(el)
+                if not rows or not any(c.strip() for r in rows for c in r):
+                    continue
+                blocks += [head, note("マスタ/レイアウト上の表")]
+                blocks += md_table([[cell_text(c) for c in r] for r in rows])
+                if merges:
+                    blocks.append(note("結合セル: " + "; ".join(merges)))
+                blocks.append("")
+                continue
+            texts = [t for t in m.para_texts(el.find(m.p("txBody"))) if t.strip()]
+            if texts:
+                blocks += [head] + texts + [""]
+    if not blocks:
+        return []
+    return [struct_heading("スライドマスタ・レイアウトの文字"),
+            note("プレースホルダでない図形・コネクタの文字と表をパーツごとに原文のまま。"
+                 "レイアウト間の重複は畳んでいない。どのスライドに描画されるかは言わない")] + blocks
+
+
+def _unaccounted_media(z, media_list) -> list:
+    """ppt/media/ のうち p:pic の一覧に出ないもの [(パーツ, 説明)]。
+
+    画像件数（メディアファイル数）と転記対象数の差を説明するため。OLE の代替表示
+    （mc:Fallback 内の blip）は転記対象ではないが、黙って差にしない。
+    """
+    known = {p_ for md_ in media_list for p_ in md_.parts}
+    fallback = set()
+    for part in z.namelist():
+        if not re.match(r"ppt/(slides|slideMasters|slideLayouts|notesSlides)/[^/]+\.xml$", part):
+            continue
+        rels = embedded.rels(z, part)
+        root = etree.fromstring(z.read(part))
+        for fb in list(root.iter(f"{{{embedded.MC}}}Fallback")) + list(root.iter(m.p("oleObj"))):
+            for blip in fb.iter(m.a("blip")):
+                rid = blip.get(m.r("embed"))
+                if rid in rels:
+                    fallback.add(rels[rid][1])
+    return [(p_, "OLE の代替表示・mc:Fallback 内のプレビュー" if p_ in fallback
+             else "スライドの p:pic からは辿れない（マスタ/レイアウト・ノート・未参照等）")
+            for p_ in sorted(z.namelist())
+            if p_.startswith("ppt/media/") and not p_.endswith("/") and p_ not in known]
+
+
+def _media_section(media_list, fname, z=None) -> list:
+    extra = _unaccounted_media(z, media_list) if z is not None else []
+    if not media_list and not extra:
         return []
     out = [struct_heading("画像一覧"),
            note("p:pic をメディア単位にまとめた一覧。同じバイト列の画像は1つにまとめ、参照箇所と参照の種類を並べる"
@@ -335,6 +444,10 @@ def _media_section(media_list, fname) -> list:
         refs = ", ".join(f"スライド{si} id={s.id}" + (f"[{role}]" if role else "") for si, s, role in md_.refs)
         out.append(src(fname, f"画像 {md_.part}"))
         out.append(note(f"{media.status_text(md_)}; 参照={len(md_.refs)}箇所（{refs}）"))
+    if extra:
+        out.append(note(f"転記対象の一覧に出ないメディア {len(extra)}件"
+                        "（ppt/media/ のファイル数と上の一覧の差はこれ。抽出・転記の対象にしていない）: "
+                        + "; ".join(f"{p_}（{why}）" for p_, why in extra)))
     return out + [""]
 
 

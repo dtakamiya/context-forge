@@ -1,7 +1,8 @@
-<!-- forge-md 1.3 | source: flow-deck.pptx | type: pptx | sha256: ff4282d60102f8c5 -->
+<!-- forge-md 1.4 | source: flow-deck.pptx | type: pptx | sha256: ff4282d60102f8c55fcaea0c78504b2356a7992dbc3803c48781e590381a3d0c -->
 > 【変換器】このファイルは元資料の忠実な文字起こしである。要約・言い換え・補完はしていない。原文以外の可視文言は『> 【変換器】』行と『〔…〕』見出しだけ。出所は <!-- src: --> コメント。
+> 【変換器】文書プロパティ（docProps。本文ではなく、ファイルに保存されたメタデータ。本文中の版表示と食い違うことがあり、どちらが正しいかは判定しない）: description=generated using python-pptx; lastModifiedBy=Steve Canny; revision=1; created=2013-01-27T09:14:16Z; modified=2013-01-27T09:15:58Z; Application=Microsoft Macintosh PowerPoint; AppVersion=14.0000
 
-> 【変換器】読み順は図形の位置からの近似（方式は DESIGN.md / pptx_md.py 冒頭）。矢印の接続関係は接続情報(stCxn/endCxn)による事実。スライドマスタ・レイアウト上の固定文言は対象外。
+> 【変換器】読み順は図形の位置からの近似（方式は DESIGN.md / pptx_md.py 冒頭）。矢印の接続関係は接続情報(stCxn/endCxn)による事実。スライドマスタ・レイアウト上の固定文言は末尾にパーツごとに置く（どのスライドに描画されるかは言わない）。
 > 【変換器】スライド画像: 6枚を slide-images/ に生成
 
 ## 〔スライド 1〕
