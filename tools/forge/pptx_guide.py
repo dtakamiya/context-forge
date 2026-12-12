@@ -2,7 +2,8 @@
 
 正本は忠実MD＋スライド画像で、ガイドはエージェントが書く解釈（DESIGN.md 原則9）。
 変換器はガイド本文を生成しない。ここが作るのは、スライドごとの機械的に分かる事実の
-要約と、エージェント記入欄のプレースホルダだけ。両者は HTML コメントの区切りで
+要約と、幾何から絞った根拠つき候補（pptx_candidates.py。断定ではない）と、
+エージェント記入欄のプレースホルダだけ。両者は HTML コメントの区切りで
 機械的に区別できる:
 
     <!-- forge:mechanical slide=1 --> ... <!-- /forge:mechanical -->
@@ -17,6 +18,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from . import pptx_candidates
 from . import pptx_geom as g
 from . import pptx_md
 from . import pptx_media as media
@@ -127,7 +129,9 @@ def template(path: Path, md_dir: Path) -> str:
            "`forge:agent` の中はエージェントが書く読み（手順は docs/reading-guide.md）。",
            "エージェントの各記述には `[スライドN 図形id=X]` の引用を付ける。"
            "未接続の矢印は候補止まりで、接続していると断定しない。"
-           "留保・判断不能も可視の箇条書き＋引用で書き、エージェント欄に HTML コメントは書かない。", ""]
+           "留保・判断不能も可視の箇条書き＋引用で書き、エージェント欄に HTML コメントは書かない。",
+           "機械的部分の「候補」は距離・重なり等の根拠つきで機械生成した手がかりであり、"
+           "ラベルの割当・レーン所属等の断定ではない。候補をそのまま断定せず、画像と正本で確かめる。", ""]
     for sl in slides:
         lanes, _ = pptx_md.order(sl.shapes, sl.size[0])
         frames = frozenset(f.id for _, _, f, _ in lanes)
@@ -157,6 +161,7 @@ def template(path: Path, md_dir: Path) -> str:
         if und:
             out.append("- 端点を計算していない矢印図形: "
                        + ", ".join(f"id={s.id}({s.prst})" for s in und))
+        out += [one_line(x) for x in pptx_candidates.candidate_lines(sl, lanes)]
         hid = _hidden_facts(sl)
         if hid:
             out.append("- 画像では見えない/見えにくいもの:")

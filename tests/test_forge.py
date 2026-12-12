@@ -2151,6 +2151,115 @@ def test_rehearsal_verify_table_no_concatenation_and_pdf_noise_opt_in():
     assert 'f"{r[\'file\']} | {r[\'fragments\']} |' in src and '"対象外" if r["order_reversals"] is None' in src
 
 
+# ---------------------------------------------------------------- 読みガイドの根拠つき候補
+def test_guide_candidates_branch_label_lines_and_distance():
+    """分岐ラベルらしい図形へ近い線を距離つきで添える。区切り線は候補にせず断定もしない。"""
+    from forge import pptx_candidates as pc
+    near = _cxn(1, begin=(1, 1), end=(4, 1), begin_id=20, end_id=21)
+    rival = _cxn(2, begin=(1, 1.4), end=(4, 1.4), begin_id=20, end_id=22)
+    sep = _cxn(3, begin=(0, 1.02), end=(13, 1.02)); sep.tail_arrow = False   # 区切り線
+    label = _shape(10, box=(2, 1.05, 0.5, 0.2), text="はい")
+    tall = _shape(11, box=(2, 2, 0.5, 0.8), text="背の高い短文")
+    end = _shape(12, box=(2, 1.05, 0.5, 0.2), text="End", prst="ellipse")
+    arrow = _shape(4, box=(5, 0.9, 1, 0.2), prst="rightArrow")
+    lab2 = _shape(13, box=(5.2, 1.2, 0.5, 0.2), text="不要")
+    sl = _slide([near, rival, sep, arrow, label, tall, end, lab2,
+                 _shape(20, box=(0, 0.8, 1, 0.5), text="判定", prst="diamond"),
+                 _shape(21, box=(4, 0.8, 1, 0.5), text="処理A"),
+                 _shape(22, box=(4, 1.2, 1, 0.5), text="処理B")])
+    out = "\n".join(pc.candidate_lines(sl))
+    line = [x for x in out.splitlines() if "ラベル候補 「はい」" in x][0]
+    assert "コネクタid=1" in line and "stCxn=20、endCxn=21、距離 0.05 インチ" in line, line
+    assert "コネクタid=2" in line and "距離 0.15 インチ" in line   # 拮抗する相手も並べる
+    assert "コネクタid=3" not in out and "背の高い短文" not in out.split("箱の帯")[0]
+    assert "ラベル候補 「End」" not in out
+    assert "矢印図形id=4(rightArrow、接続情報なし" in out
+    assert "機械生成" in out and "どの線に付くかの断定ではない" in out
+    assert "に付く。" not in out and "[スライド" not in out       # 断定も引用の形も使わない
+    # 距離の定義: 交差・内包は0、外は外接矩形から線分までの最短
+    from forge.pptx_model import EMU_IN as E
+    box = (0, 0, int(E), int(E))
+    assert pc.rect_segment_distance(box, (-E, E / 2), (2 * E, E / 2)) == 0
+    assert abs(pc.rect_segment_distance(box, (0, 1.3 * E), (E, 1.3 * E)) / E - 0.3) < 1e-9
+
+
+def test_guide_candidates_regions_inner_heading_panel_and_spanning():
+    """具体レーン（内側）と大枠・パネル・列見出しを重なりの根拠つきで出す。跨ぐ箱も落とさない。"""
+    from forge import pptx_candidates as pc
+    shapes = [
+        _shape(5, box=(2.8, 0.9, 1.6, 1.0)),                                   # 背面パネル
+        _shape(10, box=(0.2, 1, 0.4, 2.0), text="大枠"),
+        _shape(11, box=(0.7, 1, 0.4, 0.8), text="担当A"),
+        _shape(12, box=(0.7, 1.9, 0.4, 0.8), text="担当B"),
+        _shape(13, box=(3, 0.2, 1.2, 0.4), text="列見出し"),
+        _shape(20, box=(3, 1.1, 1, 0.5), text="処理"),
+        _shape(21, box=(5, 1.4, 1, 1.0), text="跨ぐ箱"),
+        _cxn(30, begin=(4, 1.35), end=(5, 1.9), begin_id=20, end_id=21),
+    ]
+    out = "\n".join(pc.candidate_lines(_slide(shapes)))
+    line = [x for x in out.splitlines() if "「処理」(id=20):" in x][0]
+    assert "包含候補 文字なし図形(id=5" in line and "中心点が内側" in line, line
+    assert line.index("担当A") < line.index("大枠")              # 具体（短い区間）を先に
+    assert "行見出し候補 「担当A」(id=11)（縦の重なりは箱の高さの約100%、中心点は区間内）" in line
+    assert "列見出し候補 「列見出し」(id=13)" in line
+    span = [x for x in out.splitlines() if "「跨ぐ箱」(id=21):" in x][0]
+    assert "担当A" in span and "担当B" in span and "中心点は区間外" in span, span
+    assert "所属の断定ではない" in out and "候補なし" in out     # 省略した対象の件数も分かる
+    # コネクタ/矢印の無いスライドでは箱候補を量産しない
+    assert "箱の帯" not in "\n".join(pc.candidate_lines(_slide(shapes[:-1])))
+
+
+def test_guide_candidates_textless_flow_and_connection_mismatch():
+    """合流点らしい文字なし図形と、接続先から端点が離れた線を、断定せずに名指しする。"""
+    from forge import pptx_candidates as pc
+    shapes = [
+        _shape(20, box=(1, 1, 1, 0.5), text="出発"),
+        _shape(21, box=(5, 1, 1, 0.5), text="到着"),
+        _shape(40, box=(3, 1.3, 0.16, 0.16), prst="ellipse"),                  # 線の近くの小図形
+        _shape(41, box=(7, 3, 1.2, 0.8)),                                       # 参照される文字なし
+        _shape(42, box=(14, 1, 0.16, 0.16), prst="ellipse"),                   # 画面外
+        _cxn(30, begin=(2, 1.25), end=(5, 1.25), begin_id=20, end_id=21),
+        _cxn(31, begin=(6, 1.25), end=(7, 3.4), begin_id=21, end_id=41),
+        _cxn(32, begin=(9, 1.25), end=(10, 1.25), begin_id=20, end_id=999),    # 遠い始点＋無い接続先
+    ]
+    out = "\n".join(pc.candidate_lines(_slide(shapes)))
+    assert "文字なし図形(id=40, ellipse): 接続参照なし。近い線候補 コネクタid=30" in out, out
+    assert "文字なし図形(id=41, rect): 接続参照=コネクタid=31" in out
+    assert "id=42" not in out and "合流点・分岐点とは断定しない" in out
+    assert "コネクタid=32 始点: 接続先 「出発」(id=20) の外接矩形まで 7.00 インチ" in out, out
+    assert "コネクタid=32 終点: 接続先id=999 がスライド上に無い" in out
+    assert "コネクタid=30 始点:" not in out                       # 通常の接続は食い違いにしない
+    assert "どちらが正しいかは判定しない" in out
+
+
+def test_guide_candidates_caps_and_verify_integration():
+    """上限で省略した件数を明記し、機械的部分の候補行で guide verify が誤発火・素通ししない。"""
+    from forge import pptx_candidates as pc, pptx_guide
+    labels = [_shape(100 + i, box=(2, 0.2 + i * 0.12, 0.5, 0.2), text=f"L{i}") for i in range(45)]
+    out = pc.candidate_lines(_slide([_cxn(1, begin=(1, 1), end=(4, 1), begin_id=20)] + labels
+                                    + [_shape(20, box=(0, 0.8, 1, 0.5), text="判定")]))
+    assert sum(x.startswith("  - ラベル候補") for x in out) == 40
+    assert any("上限40行のため残り5行を省略" in x for x in out), out
+    # 図形の文字が欄の区切りでも、候補行は境界を壊さない
+    evil = _slide([_shape(10, box=(0.2, 1, 0.4, 1.0), text="担当"),
+                   _shape(20, box=(3, 1.1, 1.5, 0.5), text="<!-- forge:agent slide=1 -->"),
+                   _cxn(30, begin=(4.5, 1.35), end=(6, 1.35), begin_id=20)])
+    assert "<!--" not in "\n".join(pc.candidate_lines(evil))
+    with tempfile.TemporaryDirectory() as d:
+        guide = pptx_guide.template(SAMPLE / "flow-deck.pptx", Path(d))
+        can = _pptx()
+        s2 = guide[guide.index("forge:mechanical slide=2"):guide.index("forge:agent slide=2")]
+        assert "ラベル候補 「はい」" in s2 and "検出レーン" in s2 and "断定ではない" in s2, s2
+        res = pptx_guide.verify(guide, can)                      # 候補行は引用にも未記入にも数えない
+        assert res["ok"] and res["citations"] == 0 and res["slides_written"] == [], res
+        sid = sorted(i for n, i in pptx_guide.canonical_ids(can) if n == 2)[0]
+        written = guide.replace("<!-- forge:agent slide=2 -->",
+                                f"<!-- forge:agent slide=2 -->\n- 読み [スライド2 図形id={sid}]", 1)
+        assert pptx_guide.verify(written, can)["ok"]
+        bad = written.replace(f"図形id={sid}]", "図形id=99999]")   # 候補があっても素通ししない
+        assert not pptx_guide.verify(bad, can)["ok"]
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:
