@@ -2099,6 +2099,58 @@ def test_guide_template_lists_frames():
         assert "id=3: 表" in s4, s4
 
 
+def test_rehearsal_display_progress_loss_duplicate_and_broken_reason():
+    """実務リハーサル: 進捗・png未転記・レーン未検出・重複注意・壊れた理由の劣化防止。"""
+    import context_forge, contextlib, io, json, shutil
+    from forge import loss
+    with tempfile.TemporaryDirectory() as d:
+        src, out = Path(d) / "src", Path(d) / "out"
+        (src / "旧版").mkdir(parents=True)
+        shutil.copy(SAMPLE / "numbering.docx", src / "資料.docx")
+        shutil.copy(SAMPLE / "numbering.docx", src / "旧版" / "資料.docx")
+        shutil.copy(SAMPLE / "flow.png", src / "図.png")
+        (src / "壊れた.xlsx").write_bytes(b"not a zip")
+        so, se = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(so), contextlib.redirect_stderr(se):
+            assert context_forge.main(["convert", "--src", str(src), "--out", str(out)]) == 1
+        assert "[1/4] 変換中:" in se.getvalue() and "同一内容（sha256 一致）" in se.getvalue()
+        assert "image_transcripts=1" in so.getvalue()
+        losses = json.loads((out / "_loss.json").read_text(encoding="utf-8"))
+        assert losses["図.png"]["image_transcripts"]["count"] == 1
+        rep = json.loads((out / "_convert-report.json").read_text(encoding="utf-8"))
+        assert any("同一内容" in w["warning"] for w in rep["warnings"])
+        assert "Office ファイルとして開けません" in rep["failed"][0]["error"]
+        assert "再保存" in rep["failed"][0]["error"] and "BadZipFile" in rep["failed"][0]["error"]
+        so, se = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(so), contextlib.redirect_stderr(se):
+            assert context_forge.main(["verify", "--src", str(src), "--md", str(out)]) == 1
+        assert "[1/3] 検証中:" in se.getvalue()
+        res = {r["file"]: r for r in json.loads((out / "_fidelity.json").read_text(encoding="utf-8"))}
+        assert "変換時の理由: Office ファイルとして開けません" in res["壊れた.xlsx"]["error"]
+        assert " | " in so.getvalue() and "None" not in so.getvalue()
+    line = loss.summary_line("x.pptx", {"slides_without_detected_lanes": {"count": 17},
+                                        "connectors_connected": {"count": 3}})
+    assert "slides_without_detected_lanes=17" in line and "connectors_connected" not in line
+
+
+def test_rehearsal_verify_table_no_concatenation_and_pdf_noise_opt_in():
+    import contextlib, io
+    r = {"pdf": {"status": "ok", "numbering": {"checked": 0, "mismatch_examples": []},
+                 "pdf_only": {"lines_not_in_md": 2269, "pdf_lines": 2584,
+                              "chars_not_in_md": 31415, "examples": ["ノイズ例"]}}}
+    so = io.StringIO()
+    with contextlib.redirect_stdout(so):
+        vf._print_pdf(r)
+    assert "2269/2584" in so.getvalue() and "ノイズ例" not in so.getvalue()
+    so = io.StringIO()
+    with contextlib.redirect_stdout(so):
+        vf._print_pdf(r, examples=True)
+    assert "ノイズ例" in so.getvalue()
+    # 表の書式そのもの: 6桁同士でも空白区切り、None は出さない（main の書式と同形を実走は上のテスト）
+    src = (ROOT / "tools" / "verify_fidelity.py").read_text(encoding="utf-8")
+    assert 'f"{r[\'file\']} | {r[\'fragments\']} |' in src and '"対象外" if r["order_reversals"] is None' in src
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+import warnings
 from collections import defaultdict
 from pathlib import Path
 
@@ -406,8 +407,14 @@ def _sheet(ws, wsf, fname: str, book, display: dict, done: set = None) -> list[s
 
 def convert(path: Path, rel: str = None) -> str:
     embedded.begin_top()
-    wb = load_workbook(path, data_only=True)
-    wbf = load_workbook(path, data_only=False)
+    with warnings.catch_warnings():
+        # openpyxl の「Shapes and drawings will be lost」等は openpyxl 内部の話で、
+        # 描画文字・x14 検証は xlsx_xml.py が XML 直読みで出す。生で漏らすと
+        # 「失われた」と実態と逆に読めるため、この類だけ抑える（他の警告は通す）
+        warnings.filterwarnings("ignore", message="DrawingML support is incomplete.*")
+        warnings.filterwarnings("ignore", message=".*is not supported and will be removed.*")
+        wb = load_workbook(path, data_only=True)
+        wbf = load_workbook(path, data_only=False)
     book = xlsx_xml.BookXml(path)
     out = front_matter(path, "xlsx", rel)
     out.append(note("セル色は solid 塗りのみ『背景RRGGBB』で付記。色の意味づけ（例: 黄色=確認中）は"

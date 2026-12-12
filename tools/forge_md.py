@@ -34,6 +34,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -100,9 +101,23 @@ def main(argv=None, prog=None) -> int:
             return 2
 
     converted, failed, warnings, losses = [], [], [], {}
-    for e in entries:
-        if e.kind != "supported":
-            continue
+    targets = [e for e in entries if e.kind == "supported"]
+    # 同一バイト列の重複（旧版フォルダの複製等）は黙って両方変換せず注意として残す。
+    # どちらが正かは決めない（変換自体は両方行う）
+    by_hash = {}
+    for e in targets:
+        try:
+            by_hash.setdefault(hashlib.sha256(e.path.read_bytes()).hexdigest(), []).append(e.rel)
+        except OSError:
+            pass
+    for rels in by_hash.values():
+        if len(rels) > 1:
+            msg = ("同一内容（sha256 一致）の資料が複数あります: " + ", ".join(rels)
+                   + "。新旧・正本の取り違えでないか人間が確かめてください（両方変換します）")
+            warnings.append({"file": rels[0], "warning": msg, "duplicates": rels})
+            print(f"警告: {msg}", file=sys.stderr)
+    for i, e in enumerate(targets, 1):
+        print(f"[{i}/{len(targets)}] 変換中: {e.rel}", file=sys.stderr, flush=True)
         if e.rel in collisions:
             failed.append({"file": e.rel, "error": "出力パスが衝突します（大文字小文字・Unicode正規化だけ違う名前）: "
                                                    + ", ".join(collisions[e.rel])})
@@ -124,7 +139,9 @@ def main(argv=None, prog=None) -> int:
             elif e.ext == ".pdf":
                 text, stats = pdf_md.convert_with_stats(e.path, dest.parent / "media" / e.path.name, e.rel)
             else:   # .png
-                text = convert_image(e.path, transcript_for(e) or args.transcript, e.rel)
+                tr = transcript_for(e) or args.transcript
+                text = convert_image(e.path, tr, e.rel)
+                stats = {"transcribed": bool(tr is not None and Path(tr).exists())}
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(text, encoding="utf-8")
             items = loss.report(e.path, stats)
@@ -152,7 +169,7 @@ def main(argv=None, prog=None) -> int:
             continue
         except Exception as ex:   # 壊れた資料1件で残りを落とさない。理由は報告に残す
             stale = dest.exists()   # 壊れた PDF・上限超過・0ページ等でも、古いMDを今回の結果に見せない
-            failed.append({"file": e.rel, "error": f"{type(ex).__name__}: {ex}"
+            failed.append({"file": e.rel, "error": forge_tree.describe_error(ex)
                            + ("既存の出力MDが残っていますが今回の変換結果ではありません"
                               "（使わないこと）。" if stale else ""),
                            "stale_output_present": stale})

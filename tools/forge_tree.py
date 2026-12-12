@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import unicodedata
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -39,6 +40,22 @@ class Entry:
     @property
     def ext(self) -> str:
         return self.path.suffix.lower()
+
+
+
+def describe_error(ex: Exception) -> str:
+    """壊れた資料の理由を、例外名だけで終わらせず次の手つきで言う（詳細は末尾に残す）。"""
+    detail = f"{type(ex).__name__}: {ex}"
+    if type(ex).__name__ in ("PdfLimitError", "PdfNoPagesError") or "確認できません" in str(ex) or str(ex) == "ページがありません":
+        return str(ex)   # 上限超過等は破損ではない。既存の正確な理由をそのまま
+    if isinstance(ex, zipfile.BadZipFile):
+        return ("Office ファイルとして開けません（zip でない、または破損の疑い）。"
+                "元のアプリで開けるか確かめ、開ければ再保存した写し、開けなければ再入手した写しを用意してください"
+                f"（{detail}）")
+    if isinstance(ex, (KeyError, FileNotFoundError)):
+        return (f"資料の中の必要なパーツが見つかりません（破損・不完全な保存の疑い）。"
+                f"元のアプリで再保存した写しを用意してください（{detail}）")
+    return f"資料を読めませんでした（破損の疑い。元のアプリで開けるか確かめてください）（{detail}）"
 
 
 def collision_key(rel: str) -> str:

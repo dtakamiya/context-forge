@@ -497,11 +497,17 @@ def report(path: Path, stats=None) -> Optional[Dict[str, dict]]:
         return xlsx(path)
     if ext == ".pdf":
         return pdf(stats)
+    if ext == ".png":
+        done = bool((stats or {}).get("transcribed")) if isinstance(stats, dict) else False
+        return {"image_transcripts": _item(
+            0 if done else 1,
+            "単独 png の未転記（転記ファイルが無ければ資料全体が文字起こしされていない）。"
+            "転記済みでも視覚読み取りで、機械検証の対象外", transcribed=done)}
     return None
 
 
 def summary_line(name: str, items: Dict[str, dict]) -> str:
-    nz = [f"{k}={v['count']}" for k, v in items.items() if v["count"] and k not in ("connectors_connected", "slides_without_detected_lanes")]
+    nz = [f"{k}={v['count']}" for k, v in items.items() if v["count"] and k != "connectors_connected"]
     ep = items.get("connector_open_endpoints")
     if ep and ep["count"]:
         nz.append(f"（未接続端点: 候補あり{ep['with_candidate']}/うち拮抗{ep['tie']}/候補なし{ep['no_candidate']}）")

@@ -1151,7 +1151,7 @@ def pdf_check(src, md_path, numbered, timeout=PDF_TIMEOUT_SEC):
     return pdf_compare(text, numbered, md_path.read_text(encoding="utf-8"))
 
 
-def _print_pdf(r):
+def _print_pdf(r, examples=False):
     pdf = r.get("pdf", {})
     if pdf.get("status") == "skipped":
         print(f"    PDF照合: スキップ — {pdf['reason']}")
@@ -1166,8 +1166,9 @@ def _print_pdf(r):
               f" ({po['chars_not_in_md']}字, 参考値)")
         for m in nb["mismatch_examples"]:
             print(f"      採番不一致: {m['label']!r} + {m['start']!r}")
-        for e in po["examples"]:
-            print(f"      PDFのみ: {e}")
+        if examples:   # 副指標は行分割ノイズが支配的。例は _fidelity.json に常にある
+            for e in po["examples"]:
+                print(f"      PDFのみ: {e}")
 
 
 def main(argv=None, prog=None) -> int:
@@ -1185,6 +1186,8 @@ def main(argv=None, prog=None) -> int:
     ap.add_argument("--pdf", action="store_true",
                     help="Office 資料は soffice+pdftotext の描画文字と照合。pdf 形式は pdftotext との差を参考値で出す")
     ap.add_argument("--pdf-timeout", type=int, default=PDF_TIMEOUT_SEC)
+    ap.add_argument("--pdf-examples", action="store_true",
+                    help="副指標「PDFにありMDに無い行」の例も標準出力に出す（既定は件数のみ。例は _fidelity.json）")
     args = ap.parse_args(argv)
     if not args.src.exists():
         print(f"エラー: 入力がありません: {args.src}", file=sys.stderr)
@@ -1192,9 +1195,15 @@ def main(argv=None, prog=None) -> int:
     entries = forge_tree.scan(args.src, args.md, recursive=not args.no_recursive)
     collisions = forge_tree.output_collisions(entries)
     results, problems, rc = [], [], 0
-    for e in entries:
-        if e.kind != "supported" or e.ext == ".png":
-            continue
+    convert_failed = {}
+    try:   # MDが無い理由を「変換MDがありません」へ劣化させない（合否には使わず表示だけ）
+        rep = json.loads((args.md / "_convert-report.json").read_text(encoding="utf-8"))
+        convert_failed = {f["file"]: f.get("error", "") for f in rep.get("failed", [])}
+    except Exception:
+        pass
+    targets = [e for e in entries if e.kind == "supported" and e.ext != ".png"]
+    for i, e in enumerate(targets, 1):
+        print(f"[{i}/{len(targets)}] 検証中: {e.rel}", file=sys.stderr, flush=True)
         md = args.md / (e.rel + ".md")
         if e.rel in collisions:
             problems.append({"file": e.rel, "status": "collision",
@@ -1206,7 +1215,7 @@ def main(argv=None, prog=None) -> int:
             try:   # MDの有無より先にガード（古いMDの欠落0も、MDなしの理由不明も防ぐ）
                 revision_scan = docx_revisions.scan_docx(e.path)
             except Exception as ex:
-                problems.append({"file": e.rel, "status": "error", "error": f"{type(ex).__name__}: {ex}"})
+                problems.append({"file": e.rel, "status": "error", "error": forge_tree.describe_error(ex)})
                 rc = 1
                 continue
             if revision_scan.total:
@@ -1230,12 +1239,15 @@ def main(argv=None, prog=None) -> int:
                 rc = 1
                 continue
             except Exception as ex:   # 壊れた PDF。古いMDが残っていても今回の結果ではない
-                problems.append({"file": e.rel, "status": "error", "error": f"{type(ex).__name__}: {ex}",
+                problems.append({"file": e.rel, "status": "error", "error": forge_tree.describe_error(ex),
                                  "stale_output_present": md.exists()})
                 rc = 1
                 continue
         if not md.exists():
-            problems.append({"file": e.rel, "status": "missing_md", "error": f"変換MDがありません: {md}"})
+            problems.append({"file": e.rel, "status": "missing_md",
+                             "error": (f"変換に失敗しているため変換MDがありません。変換時の理由: {convert_failed[e.rel]}"
+                                       if convert_failed.get(e.rel) else
+                                       f"変換MDがありません: {md}（変換が未実行か、失敗記録が無い。convert を実行して _convert-report.json を確認）")})
             rc = 1
             continue
         try:
@@ -1245,7 +1257,7 @@ def main(argv=None, prog=None) -> int:
             rc = 1
             continue
         except Exception as ex:   # 壊れた資料1件で残りの検証を落とさない
-            problems.append({"file": e.rel, "status": "error", "error": f"{type(ex).__name__}: {ex}"})
+            problems.append({"file": e.rel, "status": "error", "error": forge_tree.describe_error(ex)})
             rc = 1
             continue
         r["file"] = e.rel
@@ -1255,10 +1267,13 @@ def main(argv=None, prog=None) -> int:
         if r["missing"] or r["residue_chars"] or r["label_misplaced"] or r.get("state_missing") \
                 or not r.get("source_hash_ok", True) or (r.get("pdf_format") or {}).get("aux_missing"):
             rc = 1
-    print(f"{'資料':<28}{'断片':>6}{'一致':>6}{'欠落':>5}{'率%':>8}{'順序逆転':>8}{'変換器行':>8}{'余分字':>7}{'採番':>6}")
+    # 列は空白区切り必須（固定幅だけだと6桁超の数字が隣列と連結して読める）。
+    # 順序逆転が対象外（pptx/pdf）の None は英語のまま出さない
+    print("資料 | 断片 | 一致 | 欠落 | 率% | 順序逆転 | 変換器行 | 余分字 | 採番", flush=True)
     for r in results:
-        print(f"{r['file']:<28}{r['fragments']:>6}{r['matched']:>6}{r['missing']:>5}{r['coverage_pct']:>8}"
-              f"{str(r['order_reversals']):>8}{r['converter_lines']:>8}{r['residue_chars']:>7}{r['numbered_paragraphs']:>6}")
+        rev = "対象外" if r["order_reversals"] is None else r["order_reversals"]
+        print(f"{r['file']} | {r['fragments']} | {r['matched']} | {r['missing']} | {r['coverage_pct']} | "
+              f"{rev} | {r['converter_lines']} | {r['residue_chars']} | {r['numbered_paragraphs']}", flush=True)
         for m in r["missing_samples"]:
             print(f"    欠落: {m}")
         if r["residue_chars"]:
@@ -1276,9 +1291,10 @@ def main(argv=None, prog=None) -> int:
             print(f"    申告位置に無い採番ラベル: {r['label_misplaced']}")
         if r.get("track_revisions_setting"):
             print(f"    警告: {docx_revisions.TRACK_REVISIONS_WARNING}")
-        _print_pdf(r)
+        _print_pdf(r, args.pdf_examples)
+    sys.stdout.flush()   # stderr の失敗文が表の行の途中に割り込まないように
     for p_ in problems:
-        print(f"検証できなかった資料: {p_['file']}: {p_['error']}", file=sys.stderr)
+        print(f"検証できなかった資料: {p_['file']}: {p_['error']}", file=sys.stderr, flush=True)
     pngs = [e.rel for e in entries if e.kind == "supported" and e.ext == ".png"]
     if pngs:
         print(f"画像 {len(pngs)}件は転記のため検証対象外: " + ", ".join(pngs))
