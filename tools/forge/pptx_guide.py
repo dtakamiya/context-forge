@@ -25,14 +25,19 @@ from .markup import one_line
 
 CITATION = re.compile(r"\[スライド(\d+)\s+図形id=(\d+)\]")
 _AGENT = re.compile(r"<!-- forge:agent slide=(\d+) -->(.*?)<!-- /forge:agent -->", re.S)
+_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
+# エージェント欄で唯一許す HTML コメント。留保・判断不能も可視の箇条書き＋引用で書く
+# （コメントに書くと読者にも検証器の引用検査にも見えない。2026-12-12 実走テストで実際に起きた）
+PLACEHOLDER = ("<!-- 未記入: スライド画像と正本を読んで、読み順・区切り・矢印の読みを"
+               " [スライドN 図形id=X] 引用つきで書く。断定できないものはそう書く -->")
 
 
 def guide_name(pptx_name: str) -> str:
     return pptx_name + ".guide.md"
 
 
-def _slide_images(md_dir: Path, stem: str, n: int) -> dict:
-    """生成済みスライド画像 {スライド番号: 相対パス}。枚数が食い違えば空（対応がずれるため）。"""
+def _image_files(md_dir: Path, stem: str) -> dict:
+    """実在するスライド画像ファイル {ファイル名の番号: 相対パス}。対応付けの可否は別に判定する。"""
     d = md_dir / pptx_md.IMG_REL_DIR
     if not d.is_dir():
         return {}
@@ -41,7 +46,27 @@ def _slide_images(md_dir: Path, stem: str, n: int) -> dict:
         mt = re.fullmatch(re.escape(stem) + r"-(\d+)\.png", q.name)
         if mt:
             got[int(mt.group(1))] = f"{pptx_md.IMG_REL_DIR}/{q.name}"
-    return got if len(got) == n and set(got) == set(range(1, n + 1)) else {}
+    return got
+
+
+def _image_line(index: int, files: dict, slides: list) -> str:
+    """スライド画像の1行。枚数・番号が合うときだけ対応付け、合わなければ実在を潰さずに出す。
+
+    不一致を「未生成または枚数不一致」と潰すと、画像が実在しても無いものとして
+    正本だけで書かれる（2026-12-12 実走テスト）。変換器は描画系の挙動を仮定して
+    自動対応付けはしない。対応付けはエージェントが全ページ照合で行う
+    （docs/reading-guide.md）ため、判断材料（枚数・非表示・実在ファイル）を出す。
+    """
+    if set(files) == set(range(1, len(slides) + 1)):
+        return f"`{files[index]}`"
+    if not files:
+        return ("未生成（soffice と pdftoppm のある環境で "
+                "`./context-forge convert --src <資料フォルダ> --out <出力フォルダ>` を実行）")
+    hidden = [str(sl.index) for sl in slides if sl.hidden]
+    return (f"対応付け中止（画像{len(files)}枚・スライド{len(slides)}枚で枚数または番号が合わない。"
+            f"非表示スライド={','.join(hidden) if hidden else 'なし'}。実在ファイル: "
+            + ", ".join(f"`{files[k]}`" for k in sorted(files))
+            + "。変換器は自動対応付けしない。対応付けの手順は docs/reading-guide.md）")
 
 
 def _hidden_facts(sl) -> list:
@@ -60,28 +85,56 @@ def _hidden_facts(sl) -> list:
     return out
 
 
+def _frame_facts(sl) -> list:
+    """表・グラフ・SmartArt・OLE 等のフレームの存在（id と種類）。中身は正本を見る。
+
+    機械的部分に無いと、画像で見えても引用すべき id が分からず見落とされる
+    （2026-12-12 実走テスト）。
+    """
+    out = []
+    for s in sl.shapes:
+        if s.kind == "table":
+            kind = "表"
+        elif s.kind == "ole":
+            kind = "OLE埋め込みオブジェクト"
+            if s.ole and s.ole.get("progId"):
+                kind += f"（progId={s.ole['progId']}）"
+        elif s.kind == "other-frame" and s.graphic:
+            kind = {"chart": "グラフ", "diagram": "SmartArt"}.get(s.graphic[0], s.graphic[0])
+            if s.graphic[1]:
+                kind += f"（{s.graphic[1]}）"
+        elif s.kind == "other-frame":
+            kind = "表以外のフレーム（グラフ/SmartArt 参照を特定できない）"
+        else:
+            continue
+        if s.hidden:
+            kind += "。非表示(hidden)"
+        out.append(f"id={s.id}: {kind}")
+    return out
+
+
 def template(path: Path, md_dir: Path) -> str:
     slides = m.load(path)
     media_dir = md_dir / "media" / path.name
     med = media.collect(path, slides, media_dir if media_dir.is_dir() else None,
                         f"media/{path.name}/" if media_dir.is_dir() else "")
     by_shape = media.by_shape(med)
-    imgs = _slide_images(md_dir, path.stem, len(slides))
+    imgs = _image_files(md_dir, path.stem)
     out = [f"# 読みガイド: {path.name}", "",
            "**これは解釈であって正本ではない。** 正本は忠実MD"
            f"（`{path.name}.md`）とスライド画像で、食い違ったら正本が勝つ。",
            "`forge:mechanical` の中は変換器が機械的に出した事実の要約、"
            "`forge:agent` の中はエージェントが書く読み（手順は docs/reading-guide.md）。",
            "エージェントの各記述には `[スライドN 図形id=X]` の引用を付ける。"
-           "未接続の矢印は候補止まりで、接続していると断定しない。", ""]
+           "未接続の矢印は候補止まりで、接続していると断定しない。"
+           "留保・判断不能も可視の箇条書き＋引用で書き、エージェント欄に HTML コメントは書かない。", ""]
     for sl in slides:
         lanes, _ = pptx_md.order(sl.shapes, sl.size[0])
         frames = frozenset(f.id for _, _, f, _ in lanes)
         byid = {s.id: s for s in sl.shapes}
         out += [f"## スライド {sl.index}", "", f"<!-- forge:mechanical slide={sl.index} -->",
                 f"- 正本: `{path.name}.md` の「〔スライド {sl.index}〕」",
-                "- スライド画像: " + (f"`{imgs[sl.index]}`" if sl.index in imgs
-                                      else "未生成または枚数不一致（forge_md.py を soffice のある環境で実行）"),
+                "- スライド画像: " + _image_line(sl.index, imgs, slides),
                 "- レーン: " + (" / ".join(one_line(n) for n, *_ in lanes) if lanes else
                                 "幾何条件では検出なし（レーンや列の区切りが無いことの証明ではない）")]
         if sl.hidden:
@@ -115,11 +168,14 @@ def template(path: Path, md_dir: Path) -> str:
                 out.append(f"  - id={s.id}" + (f" 代替テキスト={one_line(s.alt)}" if s.alt else "")
                            + "".join("; " + one_line(media.ref_text(role, md_))
                                      for role, md_ in by_shape.get((sl.index, s.id), [])))
+        frame_facts = _frame_facts(sl)
+        if frame_facts:
+            out.append(f"- フレーム{len(frame_facts)}件（表・グラフ・SmartArt・OLE等。中身は正本参照）:")
+            out += [f"  - {one_line(x)}" for x in frame_facts]
         if sl.notes:
             out.append(f"- スピーカーノートあり（{len(sl.notes)}段落。正本参照）")
         out += ["<!-- /forge:mechanical -->", "", f"<!-- forge:agent slide={sl.index} -->",
-                "<!-- 未記入: スライド画像と正本を読んで、読み順・区切り・矢印の読みを"
-                " [スライドN 図形id=X] 引用つきで書く。断定できないものはそう書く -->",
+                PLACEHOLDER,
                 "<!-- /forge:agent -->", ""]
     return "\n".join(out).rstrip() + "\n"
 
@@ -138,14 +194,21 @@ def verify(guide_text: str, md_text: str) -> dict:
 
     引用漏れは箇条書きに限らず、エージェント欄の空でない全行（地の文・見出し・続き行も）を
     対象にする（手順は「1記述＝箇条書き1行＋引用」なので、引用の無い行は形の違反として落とす）。
+    雛形プレースホルダ以外の HTML コメント（閉じ忘れ含む）も不合格: 留保をコメントに
+    書くと読者にも引用検査にも見えないため、可視の箇条書き＋引用で書かせる。
+    欄のスライド番号と違うスライドの引用も不合格（id はスライド内でしか一意でなく、
+    別スライドの実在 id でもこの欄の根拠にはならない）。
     解釈の正しさ・読み順の妥当性は測れない。未記入のスライドは数えて返す（不合格にはしない）。
     グループの id は正本の出所コメントに無い（子図形の「グループ入れ子=」にだけ出る）ため
     引用できない。グループを指す記述は子図形を引く（docs/reading-guide.md）。
     """
     known = canonical_ids(md_text)
-    bad, uncited, written, empty, cites = [], [], [], [], 0
+    bad, uncited, comments, wrong, written, empty, cites = [], [], [], [], [], [], 0
     for num, body in _AGENT.findall(guide_text):
-        body = re.sub(r"<!--.*?-->", "", body, flags=re.S)   # 雛形の案内コメント（複数行も）は記述ではない
+        body = body.replace(PLACEHOLDER, "")
+        for c in _COMMENT.findall(body):
+            comments.append(f"スライド{num}: " + re.sub(r"\s+", " ", c).strip()[:80])
+        body = _COMMENT.sub("", body)   # コメント内の引用は数えない（不合格として上に出す）
         lines = [x.strip() for x in body.splitlines() if x.strip()]
         (written if lines else empty).append(int(num))
         for line in lines:
@@ -154,9 +217,12 @@ def verify(guide_text: str, md_text: str) -> dict:
             if not found:
                 uncited.append(f"スライド{num}: {line[:60]}")
             for a, b in found:
+                if int(a) != int(num):
+                    wrong.append(f"スライド{num}欄: [スライド{a} 図形id={b}]")
                 if (int(a), int(b)) not in known:
                     bad.append(f"[スライド{a} 図形id={b}]")
     return {"citations": cites, "unknown_ids": sorted(set(bad)), "uncited_lines": uncited,
             "uncited_bullets": uncited,   # 旧名（中身は地の文も含む全行）
+            "html_comments": comments, "wrong_slide_citations": sorted(set(wrong)),
             "slides_written": written, "slides_empty": empty,
-            "ok": not bad and not uncited}
+            "ok": not bad and not uncited and not comments and not wrong}

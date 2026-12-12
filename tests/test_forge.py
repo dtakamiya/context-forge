@@ -34,7 +34,8 @@ def test_pptx_arrows_connected_vs_unconnected():
     assert "未接続の矢印" in md and "どの図形にも接続されていない" in md
     assert "コネクタではなく、接続情報は無い" in md          # 右矢印オートシェイプ
     assert "⇔" in md                                         # 双方向
-    assert "矢尻は始点側のみ" in md                          # 向きが逆のコネクタ
+    assert "XMLの接続順 stCxn→endCxn とは逆" in md           # 向きが逆のコネクタ（矢尻は図形で名指し）
+    assert "矢尻は始点側のみ" not in md
     assert "距離 0.28 インチ。接続ではない" in md and "0.35インチ以内に候補なし" in md
 
 
@@ -851,9 +852,9 @@ def test_guide_verify_catches_uncited_prose_and_group_id_is_not_citable():
             "引用の無い地の文の断定\n### 見出しだけ\n<!-- /forge:agent -->")
     res = pptx_guide.verify(body, can)
     assert not res["ok"] and len(res["uncited_lines"]) == 2, res
-    ok = pptx_guide.verify(f"<!-- forge:agent slide=2 -->\n<!-- 案内\n複数行コメント -->\n"
+    ok = pptx_guide.verify(f"<!-- forge:agent slide=2 -->\n{pptx_guide.PLACEHOLDER}\n"
                            f"- 読み [スライド2 図形id={sid}]\n<!-- /forge:agent -->", can)
-    assert ok["ok"], ok
+    assert ok["ok"], ok   # 雛形プレースホルダだけはコメントでも通す
     groups = [(sl.index, s.id) for sl in pptx_model.load(SAMPLE / "flow-deck.pptx")
               for s in sl.shapes if s.kind == "group"]
     assert groups and not (set(groups) & pptx_guide.canonical_ids(can))   # id はスライド内でしか一意でない
@@ -1960,6 +1961,143 @@ def test_pptx_master_table_connector_and_slide_connector_text():
         assert r["missing"] == 0 and r["residue_chars"] == 0, r
         from forge import loss
         assert loss.report(src, stats)["master_layout_text_shapes"]["output"] == 2
+
+# ---------------------------------------------------------------- 読みガイド実走テスト第1回の修正
+def test_guide_template_image_mismatch_lists_existing_and_hidden():
+    """枚数不一致を「未生成または枚数不一致」と潰さない（実在しても無いものとして書かれた）。"""
+    import zipfile
+    from forge import pptx_guide
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        with zipfile.ZipFile(SAMPLE / "flow-deck.pptx") as z:
+            slide6 = z.read("ppt/slides/slide6.xml").decode()
+        src = _rezip(SAMPLE / "flow-deck.pptx", d / "m.pptx",
+                     replace={"ppt/slides/slide6.xml": slide6.replace("<p:sld ", '<p:sld show="0" ', 1)})
+        img = d / "md" / "slide-images"
+        img.mkdir(parents=True)
+        for i in range(1, 6):
+            (img / f"m-{i}.png").write_bytes(b"png")
+        guide = pptx_guide.template(src, d / "md")
+        assert "対応付け中止（画像5枚・スライド6枚で枚数または番号が合わない" in guide
+        assert "非表示スライド=6" in guide and "変換器は自動対応付けしない" in guide
+        assert all(f"`slide-images/m-{i}.png`" in guide for i in range(1, 6))
+        assert "未生成" not in guide and guide.count("対応付け中止") == 6   # どのスライド欄からも見える
+        (img / "m-7.png").write_bytes(b"png")          # 枚数は合うが番号が合わない
+        assert "対応付け中止（画像6枚・スライド6枚" in pptx_guide.template(src, d / "md")
+        (img / "m-7.png").rename(img / "m-6.png")      # 合えば従来どおり対応付ける
+        matched = pptx_guide.template(src, d / "md")
+        assert "対応付け中止" not in matched and "- スライド画像: `slide-images/m-3.png`" in matched
+        bare = pptx_guide.template(src, d / "empty")   # 本当に無いときは現行CLIを案内する
+        assert "./context-forge convert --src <資料フォルダ> --out <出力フォルダ>" in bare
+        assert "forge_md.py" not in bare
+
+
+def test_guide_verify_rejects_html_comments_and_wrong_slide():
+    """留保のHTMLコメントと別スライドの引用を素通ししない。正しいガイドは壊さない。"""
+    from forge import pptx_guide
+    can = _pptx()
+    sid2 = sorted(i for n, i in pptx_guide.canonical_ids(can) if n == 2)[0]
+    sid3 = sorted(i for n, i in pptx_guide.canonical_ids(can) if n == 3)[0]
+
+    def field(body, num=2):
+        return f"<!-- forge:agent slide={num} -->\n{body}\n<!-- /forge:agent -->"
+
+    assert pptx_guide.verify(field(pptx_guide.PLACEHOLDER), can)["slides_empty"] == [2]
+    good = pptx_guide.verify(field(f"- 留保: 行き先は判断できない [スライド2 図形id={sid2}]"), can)
+    assert good["ok"] and good["html_comments"] == [] and good["wrong_slide_citations"] == [], good
+    hidden = pptx_guide.verify(field(f"- 読み [スライド2 図形id={sid2}]\n"
+                                     f"<!-- 留保: 実は判断できない [スライド2 図形id={sid2}] -->"), can)
+    assert not hidden["ok"] and len(hidden["html_comments"]) == 1 and hidden["citations"] == 1, hidden
+    for body in ("<!-- 案内\n複数行コメント -->", "<!-- 閉じ忘れの留保"):
+        res = pptx_guide.verify(field(body), can)
+        assert not res["ok"] and res["html_comments"], res
+    wrong = pptx_guide.verify(field(f"- 別スライドの実在id [スライド3 図形id={sid3}]"), can)
+    assert not wrong["ok"] and wrong["unknown_ids"] == [], wrong   # 実在しても欄の根拠にならない
+    assert wrong["wrong_slide_citations"] == [f"スライド2欄: [スライド3 図形id={sid3}]"]
+    with tempfile.TemporaryDirectory() as d:            # 雛形そのまま／正しく書いたガイドは合格のまま
+        guide = pptx_guide.template(SAMPLE / "flow-deck.pptx", Path(d))
+        assert pptx_guide.verify(guide, can)["ok"]
+        written = guide.replace("<!-- forge:agent slide=2 -->",
+                                f"<!-- forge:agent slide=2 -->\n- 読み [スライド2 図形id={sid2}]", 1)
+        res = pptx_guide.verify(written, can)
+        assert res["ok"] and res["slides_written"] == [2], res
+
+
+def test_edge_text_arrowhead_named_by_shape():
+    """headEnd のみで表示の → が反転しても、矢尻のある図形を名指しして誤読させない。"""
+    a = _shape(2, box=(0, 0, 1, 1), text="甲")
+    b = _shape(3, box=(2, 0, 1, 1), text="乙")
+    byid = {2: a, 3: b}
+
+    def cxn(**kw):
+        c = _shape(9, "cxn", (1, 0, 1, 0.1), prst="line", begin_id=2, end_id=3)
+        for k, v in kw.items():
+            setattr(c, k, v)
+        return pptx_md.edge_text(c, byid)
+
+    assert cxn(tail_arrow=True) == "接続矢印 id=9: 「甲」(id=2) → 「乙」(id=3)（矢尻は 「乙」(id=3) 側のみ）"
+    head = cxn(head_arrow=True)
+    assert head.startswith("接続矢印 id=9: 「乙」(id=3) → 「甲」(id=2)（矢尻は 「甲」(id=2) 側のみ。"), head
+    assert "XMLの接続順 stCxn→endCxn とは逆" in head and "始点側" not in head
+    assert "⇔" in cxn(head_arrow=True, tail_arrow=True) and "矢尻は両端" in cxn(head_arrow=True, tail_arrow=True)
+    assert "接続線(矢尻なし)" in cxn()
+    loose = _shape(9, "cxn", (1, 0, 1, 0.1), prst="line", head_arrow=True)
+    assert "矢尻はXMLの始点側のみ" in pptx_md.edge_text(loose, byid)
+    half = _shape(9, "cxn", (1, 0, 1, 0.1), prst="line", begin_id=2, tail_arrow=True)
+    assert "XMLの始点だけ 「甲」(id=2) に接続" in pptx_md.edge_text(half, byid)
+    assert "矢尻はXMLの終点側のみ" in pptx_md.edge_text(half, byid)
+    md = _pptx()                                        # サンプルの反転コネクタ（スライド3 id=15）
+    line = [x for x in md.splitlines() if "接続矢印 id=15:" in x][0]
+    assert "→ 「返却完了を記録」(id=12)（矢尻は 「返却完了を記録」(id=12) 側のみ" in line, line
+
+
+def test_guide_template_lists_frames():
+    """表・グラフ・SmartArt・OLE・特定できないフレームが機械的部分に id と種類で出る。"""
+    import zipfile
+    from forge import pptx_guide
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        with zipfile.ZipFile(SAMPLE / "flow-deck.pptx") as z:
+            slide = z.read("ppt/slides/slide1.xml").decode()
+            rels = z.read("ppt/slides/_rels/slide1.xml.rels").decode()
+
+        def frame(sid, uri, inner, hidden=""):
+            return (f'<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="{sid}" name="f{sid}"{hidden}/>'
+                    '<p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>'
+                    '<p:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></p:xfrm>'
+                    f'<a:graphic><a:graphicData uri="{uri}">{inner}</a:graphicData></a:graphic>'
+                    '</p:graphicFrame>')
+
+        frames = "".join([
+            frame(900, "http://schemas.openxmlformats.org/drawingml/2006/chart",
+                  '<c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId900"/>'),
+            frame(901, "http://schemas.openxmlformats.org/drawingml/2006/diagram",
+                  '<dgm:relIds xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" r:dm="rId901"/>'),
+            frame(902, "http://schemas.openxmlformats.org/presentationml/2006/ole",
+                  '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">'
+                  '<mc:Choice Requires="v"><p:oleObj name="架空OLE" r:id="rId902" progId="Fake.App.1">'
+                  '<p:embed/></p:oleObj></mc:Choice></mc:AlternateContent>', ' hidden="1"'),
+            frame(903, "http://example.invalid/unknown", ""),
+        ])
+        rel = ('<Relationship Id="{}" Type="http://schemas.openxmlformats.org/officeDocument/2006/'
+               'relationships/{}" Target="{}"/>')
+        rels = rels.replace("</Relationships>", "".join([
+            rel.format("rId900", "chart", "../charts/chart1.xml"),
+            rel.format("rId901", "diagramData", "../diagrams/data1.xml"),
+            rel.format("rId902", "oleObject", "../embeddings/oleObject1.bin")]) + "</Relationships>")
+        src = _rezip(SAMPLE / "flow-deck.pptx", d / "f.pptx", replace={
+            "ppt/slides/slide1.xml": slide.replace("</p:spTree>", frames + "</p:spTree>"),
+            "ppt/slides/_rels/slide1.xml.rels": rels})
+        guide = pptx_guide.template(src, d)
+        s1 = guide[guide.index("forge:mechanical slide=1"):guide.index("forge:agent slide=1")]
+        assert "フレーム4件" in s1, s1
+        assert "id=900: グラフ（ppt/charts/chart1.xml）" in s1
+        assert "id=901: SmartArt（ppt/diagrams/data1.xml）" in s1
+        assert "id=902: OLE埋め込みオブジェクト（progId=Fake.App.1）。非表示(hidden)" in s1
+        assert "id=903: 表以外のフレーム（グラフ/SmartArt 参照を特定できない）" in s1
+        s4 = guide[guide.index("forge:mechanical slide=4"):guide.index("forge:agent slide=4")]
+        assert "id=3: 表" in s4, s4
+
 
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]

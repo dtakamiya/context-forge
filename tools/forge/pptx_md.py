@@ -164,23 +164,30 @@ def _overlaps(s, slide, lane_ids) -> list:
 
 
 def edge_text(s, byid) -> str:
+    # 矢尻の側は「始点側/終点側」で書かない: headEnd のみでは表示の → が XML の
+    # stCxn→endCxn と逆になり、「矢尻は始点側のみ」が表示の左側（矢尻の無い側）を
+    # 指すように読める（2026-12-12 実走テスト）。矢尻のある図形を名指しする。
     A_, B_ = byid.get(s.begin_id), byid.get(s.end_id)
     both = s.begin_id is not None and s.end_id is not None
     la = _label(A_) if A_ else (f"スライド上に無い図形(id={s.begin_id})" if s.begin_id is not None else None)
     lb = _label(B_) if B_ else (f"スライド上に無い図形(id={s.end_id})" if s.end_id is not None else None)
     if both:
         if s.tail_arrow and not s.head_arrow:
-            return f"接続矢印 id={s.id}: {la} → {lb}"
+            return f"接続矢印 id={s.id}: {la} → {lb}（矢尻は {lb} 側のみ）"
         if s.head_arrow and not s.tail_arrow:
-            return f"接続矢印 id={s.id}: {lb} → {la}（矢尻は始点側のみ）"
+            return (f"接続矢印 id={s.id}: {lb} → {la}（矢尻は {la} 側のみ。"
+                    "この → は矢尻の向きで、XMLの接続順 stCxn→endCxn とは逆）")
         if s.head_arrow and s.tail_arrow:
-            return f"接続双方向矢印 id={s.id}: {la} ⇔ {lb}"
+            return f"接続双方向矢印 id={s.id}: {la} ⇔ {lb}（矢尻は両端）"
         return f"接続線(矢尻なし) id={s.id}: {la} — {lb}"
+    heads = ("矢尻は両端" if s.head_arrow and s.tail_arrow else
+             "矢尻はXMLの始点側のみ" if s.head_arrow else
+             "矢尻はXMLの終点側のみ" if s.tail_arrow else "矢尻なし")
     if s.begin_id is None and s.end_id is None:
-        head = "未接続の矢印" if (s.head_arrow or s.tail_arrow) else "未接続の線(矢尻なし)"
-        return f"{head} id={s.id}: どの図形にも接続されていない"
-    side = "始点" if s.begin_id is not None else "終点"
-    return f"片側のみ接続の線 id={s.id}: {side}だけ {la or lb} に接続（もう一端は未接続）"
+        head = "未接続の矢印" if (s.head_arrow or s.tail_arrow) else "未接続の線"
+        return f"{head} id={s.id}: どの図形にも接続されていない（{heads}）"
+    side = "XMLの始点" if s.begin_id is not None else "XMLの終点"
+    return f"片側のみ接続の線 id={s.id}: {side}だけ {la or lb} に接続（もう一端は未接続。{heads}）"
 
 
 def _rotation_facts(s) -> list:
@@ -330,7 +337,8 @@ def convert_with_stats(path: Path, image_dir: Path = None, media_dir: Path = Non
                         else f"未生成（{why}）。"
                         + (f"ただし {IMG_REL_DIR}/ に同名のファイルが残っている（今回の生成ではない: "
                            + ", ".join(left) + "）。" if left else "")
-                        + "別環境で `python3 tools/forge_md.py --images` を実行すれば生成できる")))
+                        + "soffice と pdftoppm のある環境で `./context-forge convert --src <資料フォルダ> "
+                          "--out <出力フォルダ>` を実行すれば生成できる")))
     out.append("")
     by = media.by_shape(stats.media)
     z, done = zipfile.ZipFile(path), set()
